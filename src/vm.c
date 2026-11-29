@@ -1058,6 +1058,21 @@ static int v14_array_value_copy(struct page *p)
 	}
 }
 
+/*
+ * v14: a slot that vm_copy is to copy as a page can hold a string: the payload
+ * of an option or a wrap of a string, or an element of a generic array, which
+ * array_type calls AIN_STRUCT. heap_get_page has no page for it, so the copy
+ * was a page slot without a page: it reads as an empty string, and a save
+ * refuses it. The original copies a payload by its declared type (0x656d60);
+ * copy_page does so for a member declared as an option or a wrap of a
+ * string. Where no declaration is known, the text is copied into a new string
+ * of the copy's own, as for a string member (0x656e4f).
+ */
+static bool v14_copy_as_string(int slot)
+{
+	return ain->version >= 14 && heap[slot].type == VM_STRING;
+}
+
 union vm_value vm_copy(union vm_value v, enum ain_data_type type)
 {
 	switch (type) {
@@ -1069,6 +1084,8 @@ union vm_value vm_copy(union vm_value v, enum ain_data_type type)
 	case AIN_ARRAY:
 		if (v.i <= 0 || !heap_index_valid(v.i))
 			return v; // null, empty, or type-mismatch (e.g. float in struct slot)
+		if (v14_copy_as_string(v.i))
+			return vm_copy(v, AIN_STRING);
 		return (union vm_value) { .i = vm_copy_page(heap_get_page(v.i)) };
 	case AIN_WRAP:
 	case AIN_OPTION:
@@ -1077,6 +1094,8 @@ union vm_value vm_copy(union vm_value v, enum ain_data_type type)
 		// v14 types: deep copy the heap page (wrap/option/iface_wrap are 1-element pages)
 		if (v.i <= 0 || !heap_index_valid(v.i))
 			return v;
+		if (v14_copy_as_string(v.i))
+			return vm_copy(v, AIN_STRING);
 		return (union vm_value) { .i = vm_copy_page(heap_get_page(v.i)) };
 	case AIN_REF_TYPE:
 		heap_ref(v.i);

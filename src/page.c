@@ -474,6 +474,70 @@ static struct page *copy_page_shallow(struct page *src)
 	return stub;
 }
 
+/*
+ * v14: how a member declared as an option or a wrap of a string is copied.
+ * Its first slot holds a string, not a page, so it must go by the declared
+ * payload, as the original's member assignment does (0x656d60):
+ *   - option<string>: the flag is moved, and with a value the text is written
+ *     into the destination's own string (0x656da8 -> 0x656e4f); not shared.
+ *     Returns AIN_STRING: a string payload is copied into a new string slot
+ *     (copy_page makes a new page; the original writes into the string
+ *     object the destination already has).
+ *   - wrap<string>, also inside an option (option<wrap<string>>): the object
+ *     is shared and retained once more (0x656f7c). Returns AIN_WRAP.
+ * AIN_VOID for any other member (copied by vm_copy, whose v14 string rule
+ * applies to a string slot); the flag slot behind an option is moved as before.
+ * copy_string_payload then goes by the slot the payload actually holds.
+ */
+static enum ain_data_type option_wrap_string_payload(const struct ain_type *t)
+{
+	if (!t || ain->version < 14 || (t->data != AIN_OPTION && t->data != AIN_WRAP))
+		return AIN_VOID;
+	bool wrapped = false;
+	while (t && (t->data == AIN_OPTION || t->data == AIN_WRAP)) {
+		wrapped |= t->data == AIN_WRAP;
+		t = t->array_type;
+	}
+	if (!t || t->data != AIN_STRING)
+		return AIN_VOID;
+	return wrapped ? AIN_WRAP : AIN_STRING;
+}
+
+/*
+ * The payload of such a member; how is what option_wrap_string_payload gave,
+ * type the member's own type (AIN_OPTION or AIN_WRAP). By the slot it holds:
+ *   - 0 or below (-1 is none): moved as it is.
+ *   - a live string: option<string> gets a new string with the same text;
+ *     through a wrap the slot is shared and retained once more.
+ *   - option<string> and a page slot without a page (an image of an earlier
+ *     build can hold one there), or a handle above 0 that is not live: a new
+ *     empty string, which is what either reads as (a plain string member
+ *     gets the same for a handle that is not live); it can be saved.
+ *   - anything else: vm_copy(v, type), as before the change. Through a wrap
+ *     that is every slot but a live string: a handle that is not live is
+ *     moved as it is and not retained, and a page slot is copied as a page
+ *     (one without a page gives another page slot without a page). For
+ *     option<string> it is a live slot of another kind, such as a page with
+ *     a page there.
+ */
+static union vm_value copy_string_payload(union vm_value v, enum ain_data_type how,
+					  enum ain_data_type type)
+{
+	if (v.i <= 0)
+		return v;
+	bool live = heap_index_valid(v.i);
+	if (live && heap[v.i].type == VM_STRING) {
+		if (how == AIN_WRAP) {
+			heap_ref(v.i);
+			return v;
+		}
+		return vm_copy(v, AIN_STRING);
+	}
+	if (how == AIN_STRING && (!live || (heap[v.i].type == VM_PAGE && !heap[v.i].page)))
+		return (union vm_value) { .i = vm_string_ref(&EMPTY_STRING) };
+	return vm_copy(v, type);
+}
+
 struct page *copy_page(struct page *src)
 {
 	if (!src)
@@ -503,8 +567,12 @@ struct page *copy_page(struct page *src)
 
 	for (int i = 0; i < src->nr_vars; i++) {
 		enum ain_data_type type = variable_type(src, i, NULL, NULL);
+		enum ain_data_type payload = type == AIN_OPTION || type == AIN_WRAP
+			? option_wrap_string_payload(variable_decltype(src, i)) : AIN_VOID;
 		if (type == AIN_OPTION && variable_option_is_value(src, i))
 			dst->values[i] = src->values[i];
+		else if (payload != AIN_VOID)
+			dst->values[i] = copy_string_payload(src->values[i], payload, type);
 		else
 			dst->values[i] = vm_copy(src->values[i], type);
 	}

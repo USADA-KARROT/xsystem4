@@ -229,6 +229,7 @@ static void init_probe(const char *path) {
 #include "resume_c_entry_fixture.inc"
 #include "resume_marker_fixture.inc"
 #include "resume_unreadable_fixture.inc"
+#include "struct_assign_string_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
     assert(argc==3);init_probe(argv[1]);
@@ -378,6 +379,7 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"resume-c-entry"))return test_resume_c_entry();
     if(!strcmp(argv[2],"resume-marker"))return test_resume_marker();
     if(!strcmp(argv[2],"resume-unreadable"))return test_resume_unreadable();
+    if(!strcmp(argv[2],"struct-assign-string"))return test_struct_assign_string();
     if(!strcmp(argv[2],"save-seed"))return test_save_seed();
     if(!strcmp(argv[2],"save-localgame"))return test_save_localgame();
     if(!strcmp(argv[2],"overload-shapes-str"))return test_overload_shapes_str();
