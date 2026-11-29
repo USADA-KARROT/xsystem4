@@ -12,16 +12,16 @@ There is no prebuilt executable at the moment; you need to build from source you
 
 ## Where things stand
 
-Updated 2026-11-29.
+Updated 2026-11-30.
 
 | Item | Status |
 |---|---|
 | Main story | In-game day 89 (see the note below the table) |
-| Automated tests | 161 test modes, each run under two string-encoding configurations; 9 fixed automated play routes; 3 audio/video sync measurements of the opening movie |
+| Automated tests | 162 test modes, each run under two string-encoding configurations; 9 fixed automated play routes; 3 audio/video sync measurements of the opening movie |
 | Latest fix | Using a recovery item on an ally in battle used to use up the item without restoring anything; it now restores the value (2026-11-29) |
 | Verified platform | Apple Silicon macOS only |
 
-Main story: up to day 73 the game was played by a person; after that, an automated playthrough (a test program that reads the screen and sends input, not a human) took over from a copy of the day-73 save and has now reached day 89. The automated playthrough uses a build with an added test input switch (that switch is not in this fork yet), and it ran before the latest recovery-item fix. No progress-blocking issues have been found up to day 89 (an observation so far, not a guarantee).
+Main story: up to day 73 the game was played by a person; after that, an automated playthrough (a test program that reads the screen and sends input, not a human) took over from a copy of the day-73 save and has now reached day 89. The automated playthrough uses a build with an added test input switch, and it ran before the latest recovery-item fix. That switch (for automated tests only, off by default) entered this fork with a commit dated 2026-11-30; the automated playthrough used a version from before that commit. No progress-blocking issues have been found up to day 89 (an observation so far, not a guarantee).
 
 The full story, numbers and evidence behind each fix are kept off this page. See [STATUS](docs/checkpoints/2026-09-28/STATUS.md) and [HANDOFF](docs/checkpoints/2026-09-28/HANDOFF.md) (both in Traditional Chinese only).
 
@@ -96,7 +96,7 @@ Rerunning the automated tests (you need a **working copy** of a legitimately obt
     export XS4_GAME=/path/to/game-workcopy XS4_MASTER_GAME=/path/to/original
     H=docs/checkpoints/2026-09-28/harness
     bash $H/setup.sh               # first time only: sets up two build trees
-    bash $H/verify-step.sh <tag>   # rebuilds and runs all 161 modes; last line is VERDICT PASS/FAIL
+    bash $H/verify-step.sh <tag>   # rebuilds and runs all 162 modes; last line is VERDICT PASS/FAIL
 
 Before the first run on a new machine, read the caveats in the [harness notes](docs/checkpoints/2026-09-28/harness/README.md) (for example, the first run on a new machine can report an environment failure because there is no shader cache yet). A few test cases need an engine snapshot that cannot be published, so they are not run this way; see the same notes.
 
