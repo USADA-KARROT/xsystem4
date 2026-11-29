@@ -4,6 +4,16 @@
 
 所有輸出都寫到 repo 外的 `XS4_WORK`，repo 本身不會被弄髒。
 
+## struct 整體指派時 option／wrap 的字串內容（2026-11-29）
+
+新增 `probe/struct_assign_string_fixture.inc` 的 `struct-assign-string`（34 案；沒有設 `XS4_SAS_IMAGE` 時 33 案），全套由 159 增為 160 模式（程式 `15da6eb`）。既有探針的期望沒有改。每案在自己的子行程裡跑；用到的 struct 與函式照名字在載入的 AIN 裡找（找不到時是環境失敗），遊戲狀態物件裡的那個成員也照名字找、要求恰好一個而且型別相符；存檔與快照寫到每案自己的暫存資料夾，案結束時刪掉。`XS4_SAS_IMAGE` 指向一份引擎快照（rsm）時，最後一案把它複製進那一案的資料夾再讀；沒有設時這一案不列入案例表，模式的第一行寫明，最後一行只算跑了的案（做法同 `activity-image` 只在設了變數時才跑的那一案）。這一組用的是實際出事那一趟留下的快照的複本，不在倉庫裡。
+
+這個模式驗的是：v14 整體指派 struct（`SR_ASSIGN` → `heap_struct_assign` → `copy_page`）時，宣告為 `option<string>` 的成員得到自己的一份字串、經過 wrap 的字串成員共用同一格並多加一份參照；`vm_copy` 對各種頁面型別遇到字串格時複製成字串（安全網）；有值與沒有值的內容蓋到有值、沒有值或本身是壞格（頁面格、沒有頁面）的目的端，舊值只放一次；來源就是目的端；巢狀；泛型陣列裝字串；500 次交替指派活的格數不增長；另一個會帶值被整體指派的 struct；內容格不是活的字串時（已釋放的 handle、超出堆積範圍的 handle、宣告不合時放著真頁面、兩個物件共用一個 wrap 內容格）照 README 的表處理；兩處版本守衛（AIN 版本設成 13 時照修改前）；位元碼層：跑遊戲自己的建構函式與設定函式、存檔寫入端（`ss_serialize_file`）寫出再讀回、之後寫的 rsm 快照裡那一格是字串、帶壞格的快照讀回後仍是壞格仍拒寫（讀入時不修補）、設定函式之後寫得進去。期望照原版的靜態讀法寫的是：`option<string>` 寫進目的端自己的字串、經過 wrap 的共用並加參照；檔頭標明哪些是移植版自己的做法（整頁複製留著、壞格與不是活的 handle 在 `option<string>` 給新的空字串、安全網複製字串、其他格和修改前相同）。位元碼層的案沒有先跑遊戲的啟動函式。超出堆積範圍的 handle 只當數字比較，不拿來索引堆積。
+
+修前（引擎檔照父提交 `8188c70`、這個提交的探針，sanitizer 版）：34 案兩種編碼都是 19 案失敗、逐案相同；其餘 15 案是修前就對的護欄（其中兩案沒有任何突變抓得到，一案只被改 `src/heap.c` 既有程式的突變抓到）。修後：34 案兩種編碼全過；沒有設 `XS4_SAS_IMAGE` 時 33 案兩種編碼全過。預設與 GBK 兩組完整套件各 160 模式通過、探針主行程 sanitizer 0，但跑法和 `verify-step.sh` 不同（sanitizer 不符號化）：這個跑法下 `resume-unreadable` 的兩個限制案在子行程裡有解析器的 sanitizer 報告、被判成失敗（2/71），結果檢查確認只有這兩案；跑的是最後兩次修改（一處註解、探針加案）之前的建置，之後的目的檔只差除錯行號表裡的來源檔雜湊（見[逐案表](../research/struct-assign-string/before-after.tsv)）。提交後從程式提交乾淨簽出、用全新的建置樹重建（最佳化執行檔 `a2fe5feb`，和最後一次凍結時建的那一支程式碼與資料區段逐位元相同），照同樣的跑法重跑兩組完整套件：預設與 GBK 各 160 模式通過、探針主行程 sanitizer 0，`resume-unreadable` 仍是那兩個限制案判失敗（2/71）、結果檢查確認只有這兩案；和提交前那兩組逐模式比，只差這個模式最後一行的案數（31 → 34）。這個模式另跑四次（兩種編碼 × 有設／沒設 `XS4_SAS_IMAGE`）：34／34 與 33／33，輸出和提交前相同。
+
+沒有涵蓋：拿掉 `copy_page` 裡「內容 handle 是活的」檢查在現有輸入上結果相同（探針的堆積在範圍外讀起來是 0；參照數已是 0 或 −1、內容還沒清掉的格沒有案例），這個檢查沒有案例保護；`option<wrap<struct>>`、`option<delegate>`、`wrap<iface_wrap>`；這個 AIN 沒有 `option<wrap<string>>` 成員（那一案印出沒有驗）；json 快照；空陣列被整份複製的情形；逐成員就地指派（另案，已記入佇列，先後未定）。實機見[研究](../research/struct-assign-string/README.md)。
+
 ## 引擎快照讀不回時（2026-11-22，R1c 提交一）
 
 新增 `probe/resume_unreadable_fixture.inc` 的 `resume-unreadable`（71 案），全套由 158 增為 159 模式（程式 `3d31ef1`）。既有探針的期望沒有改；這個檔用 `resume_image_fixture.inc`、`resume_frames_fixture.inc`、`resume_c_entry_fixture.inc` 的輔助函式，要放在它們之後。訊息框經 `vm.c` 的測試替身（`vm_ask_test.show`），替身印出框的按鈕數與文字，以及開框當下的呼叫框數、運算堆疊深度與存活的格數；每次讀入在另一個子行程裡跑、限時 20 秒，輸出寫到暫存檔再讀回來判。讀不回的案要求：子行程以結束碼 1 結束、框只有一個按鈕而且寫出檔名、紀錄有「Failed to read VM image」與該案自己的原因、沒有重複釋放的警告、沒有 sanitizer 報告、讀入沒有返回。
@@ -122,7 +132,7 @@ G1c 擴充既有 sound-groups（21 案）與 sound-rewind（10 案），不新�
 export XS4_GAME=/path/to/game-workcopy XS4_MASTER_GAME=/path/to/original
 H=docs/checkpoints/2026-09-28/harness
 bash $H/setup.sh                        # 第一次：meson 建兩棵樹（optimized 給 GUI、ASan 給探針）並連結探針
-bash $H/verify-step.sh <tag>            # 重建並跑全部 159 個模式；最後一行 VERDICT PASS/FAIL，exit code 同義
+bash $H/verify-step.sh <tag>            # 重建並跑全部 160 個模式；最後一行 VERDICT PASS/FAIL，exit code 同義
 # 注意：新機器、乾淨的 clone、清過快取或系統更新之後，無視窗的 GL 探針可能因為還沒有 Metal pipeline 快取而報 ENVIRONMENT FAILURE（rc 2）。先用有視窗的引擎跑一次（例如 gui-run.sh）建立快取，再跑 verify。（2026-11-09 補記（U2，程式 `6e4e673`）：這台 Mac 實測，只經 fork、沒有 exec 的子行程也編不出快取裡沒有的著色器，畫不出來；`mosaic-effect` 因此用 posix_spawn 另起輔助模式畫圖。）
 bash $H/before-check.sh <rev> <mode>..  # 用 <rev> 的 src/include 跑指定模式（證明修正前會失敗），結束自動還原
 bash $H/gui-run.sh <name> [秒數]         # 無人值守 GUI：新遊戲、按住 Return、每 1.2 秒點畫面中央、每 2 秒存 framebuffer PNG
@@ -536,4 +546,5 @@ RUN_HOLD_KEYS=13,17 RUN_AUTO_CLICK= RUN_SHOTS=0,500,100 \
 - `probe/parts_v13_wrap_ffi_fixture.inc`：`parts-v13-wrap-ffi`（6 案）（2026-11-22，R1b），合成的 v13 部件存讀經 wrap 盒的交接；要放在 `parts_image_fixture.inc` 之後。AIN 與指令表是 v14 的、只把版本設成 13；`Save` 與 `Load` 的宣告取自載入的 AIN，`SaveWithoutHideParts` 由一個引數的 `Save` 合成。驗的是版本分派，不證明真正的 v13 ABI 相容。各案在子行程執行，sanitizer 的失敗要看得到、不擋其他五案；R1a 的轉接會在放開舊的堆積槽之前先釋放頁，父提交與候選的輸出要分開記，父提交當掉不能當成通過。
 - `probe/sound_fade_interrupt_fixture.inc`：`sound-fade-interrupt`（13 案）（2026-11-22），v14 GBK 的停止型淡出被打斷、照牆鐘的淡變、讀取函式只在有牆鐘淡變時拿鎖；見上面〈聲音停止型淡出被打斷〉。
 - `probe/resume_unreadable_fixture.inc`：`resume-unreadable`（71 案）（2026-11-22，R1c 提交一），快照寫不了、從 C 進入的框不在最底下、以及讀不回時的處理；要放在 `resume_image_fixture.inc`、`resume_frames_fixture.inc`、`resume_c_entry_fixture.inc` 之後；見上面〈引擎快照讀不回時〉。
+- `probe/struct_assign_string_fixture.inc`：`struct-assign-string`（34 案；沒有設 `XS4_SAS_IMAGE` 時 33 案）（2026-11-29），v14 整體指派 struct 時 option／wrap 成員的字串內容、`vm_copy` 遇到字串格的安全網、帶壞格的快照讀回；用到 `save_persist`、`resume_image` 兩個 fixture 的輔助函式（`resume_image_fixture.inc` 要在它之前；目前放在 `resume_unreadable_fixture.inc` 之後）；見上面〈struct 整體指派時 option／wrap 的字串內容〉。
 - 這一組改的既有模式：`numeral`（10 → 12 案）新增「字型、連結 CG、CG 三種數字部件的表示タイプ、字型、ＣＧ名與寬度、全角、ゼロパディング 存了之後被改，讀回回到存的值，字型數字讀回後照讀回的字型重畫，之後設的數字也用那個字型；沒有數字部件的存出沒有段」與「沒有數字段的存出（較早的建置）照舊讀」兩案，原本的第十案改成存過的字型數字讀回後帶回字型（以前預期讀回成未定型）；修前（第一回合的引擎碼）新的與改的三案都失敗。`controller-id`、`parts-transform`：控制器編號段之前允許一個六個字的空活動段（舊寫出端沒有、新寫出端有；格式不對時失敗），改寫成第 7 版的輔助函式一併去掉它。`parts-sound-name`：段的順序檢查加上唯一編號段，並允許控制器編號段之前的空活動段。四個模式的案數以外不變。
