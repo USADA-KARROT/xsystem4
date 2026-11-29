@@ -126,6 +126,8 @@ int gfx_write_pixels(void *pixels, int w, int h, const char *path, enum cg_type 
 // Same on a worker thread; takes ownership of pixels. Writes run one at a
 // time in call order; gfx_wait_pixels_writes waits for the last one.
 void gfx_write_pixels_async(void *pixels, int w, int h, const char *path, enum cg_type format);
+// Same, written to "<path>.part" and renamed to path once whole.
+void gfx_write_pixels_async_atomic(void *pixels, int w, int h, const char *path, enum cg_type format);
 void gfx_wait_pixels_writes(void);
 
 // drawing

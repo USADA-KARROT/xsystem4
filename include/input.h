@@ -171,6 +171,16 @@ void input_auto_update(uint32_t now);
 // The input update (PE_UpdateInputState) has read the input: a release of the
 // scheduled input has been seen, and its next wheel notch may come.
 void input_auto_read(void);
+// The shots that XSYS4_AUTO_INPUT_FILE asked for and gfx_swap has not taken
+// yet, and the path of the next one (NULL if none), which it is to take now.
+extern int input_auto_shots_waiting;
+const char *input_auto_shot_next(void);
+// XSYS4_STATE_FILE (a test facility, src/input.c): on while it is written;
+// what the VM and the screen tell it. A NULL answer is a box being shown.
+extern bool input_state_on;
+void input_state_message(int msg);
+void input_state_box(const char *text, const char *answer);
+void input_state_shot(const char *name);
 // XSYS4_STAGE2_TRACE is set to something other than "" and "0".
 bool input_stage2_trace(void);
 void mouse_get_wheel(int *forward, int *back);

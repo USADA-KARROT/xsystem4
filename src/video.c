@@ -569,8 +569,25 @@ void gfx_swap(void)
 			NOTICE("S2 shot xsys4_t%02d.png ms=%u cursor=%d,%d (%s%s)", shot_count, SDL_GetTicks(),
 					mx, my, mouse_pos_source_name(source),
 					source == MOUSE_POS_SDL && !mouse_focus ? ", outside the window" : "");
+			if (unlikely(input_state_on)) {
+				char name[32];
+				snprintf(name, sizeof(name), "xsys4_t%02d.png", shot_count);
+				input_state_shot(name);
+			}
 			shot_count++;
 			next_shot += shot_step;
+		}
+		// A shot that XSYS4_AUTO_INPUT_FILE asked for (src/input.c).
+		const char *path;
+		if (unlikely(input_auto_shots_waiting > 0) && (path = input_auto_shot_next())) {
+			Texture *t = gfx_main_surface();
+			gfx_write_pixels_async_atomic(gfx_get_pixels(t), t->w, t->h, path, ALCG_PNG);
+			int mx, my;
+			enum mouse_pos_source source = mouse_peek_pos(&mx, &my);
+			const char *name = strrchr(path, '/');
+			NOTICE("S2 shot %s ms=%u cursor=%d,%d (%s%s)", name ? name + 1 : path, SDL_GetTicks(),
+					mx, my, mouse_pos_source_name(source),
+					source == MOUSE_POS_SDL && !mouse_focus ? ", outside the window" : "");
 		}
 	}
 
@@ -930,6 +947,7 @@ struct pixels_write {
 	int w, h;
 	enum cg_type format;
 	char *path;
+	char *final_path;	// renamed to once whole (NULL: written in place)
 };
 
 static SDL_Thread *pixels_write_thread;
@@ -937,9 +955,20 @@ static SDL_Thread *pixels_write_thread;
 static int pixels_write_main(void *data)
 {
 	struct pixels_write *job = data;
-	gfx_write_pixels(job->pixels, job->w, job->h, job->path, job->format);
+	int r = gfx_write_pixels(job->pixels, job->w, job->h, job->path, job->format);
+	if (job->final_path) {
+#ifdef _WIN32
+		if (r)
+			remove(job->final_path);
+#endif
+		if (!r || rename(job->path, job->final_path)) {
+			WARNING("Shot not written: %s", display_utf0(job->final_path));
+			remove(job->path);
+		}
+	}
 	free(job->pixels);
 	free(job->path);
+	free(job->final_path);
 	free(job);
 	return 0;
 }
@@ -953,7 +982,8 @@ void gfx_wait_pixels_writes(void)
 	}
 }
 
-void gfx_write_pixels_async(void *pixels, int w, int h, const char *path, enum cg_type format)
+static void write_pixels_async(void *pixels, int w, int h, const char *path, const char *final_path,
+		enum cg_type format)
 {
 	static bool at_exit_registered = false;
 	gfx_wait_pixels_writes();
@@ -968,8 +998,25 @@ void gfx_write_pixels_async(void *pixels, int w, int h, const char *path, enum c
 		.h = h,
 		.format = format,
 		.path = xstrdup(path),
+		.final_path = final_path ? xstrdup(final_path) : NULL,
 	};
 	pixels_write_thread = SDL_CreateThread(pixels_write_main, "xsys4-pixels-write", job);
 	if (!pixels_write_thread)
 		pixels_write_main(job);
+}
+
+void gfx_write_pixels_async(void *pixels, int w, int h, const char *path, enum cg_type format)
+{
+	write_pixels_async(pixels, w, h, path, NULL, format);
+}
+
+// The same, written to "<path>.part" and renamed to path once whole, so that
+// path is there only when the whole file is.
+void gfx_write_pixels_async_atomic(void *pixels, int w, int h, const char *path, enum cg_type format)
+{
+	size_t n = strlen(path) + 6;
+	char *part = xmalloc(n);
+	snprintf(part, n, "%s.part", path);
+	write_pixels_async(pixels, w, h, part, path, format);
+	free(part);
 }

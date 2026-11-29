@@ -2903,6 +2903,8 @@ bool vm_ask(enum vm_ask_type type, const char *text, bool unshown)
 		automatic = "ok";
 	if (automatic) {
 		NOTICE("Message box answered without asking (%s): %s", automatic, line);
+		if (unlikely(input_state_on))
+			input_state_box(line, automatic);
 		free(line);
 		return !strcmp(automatic, "ok");
 	}
@@ -2913,11 +2915,15 @@ bool vm_ask(enum vm_ask_type type, const char *text, bool unshown)
 	};
 	char *title = game_to_utf8(config.game_name, strlen(config.game_name));
 	int button = 0;
+	if (unlikely(input_state_on))
+		input_state_box(line, NULL);
 	bool shown = show_two_button_box(window, title, text, buttons, &button);
 	free(title);
 	if (!shown) {
 		WARNING("Message box could not be shown (%s), taken as %s: %s", SDL_GetError(),
 				unshown ? "ok" : "cancel", line);
+		if (unlikely(input_state_on))
+			input_state_box(line, unshown ? "ok, not shown" : "cancel, not shown");
 		free(line);
 		return unshown;
 	}
@@ -2925,6 +2931,8 @@ bool vm_ask(enum vm_ask_type type, const char *text, bool unshown)
 	// The box had the keyboard and the mouse while it was open.
 	input_modal_closed();
 	NOTICE("Message box answered (%s): %s", ok ? "ok" : "cancel", line);
+	if (unlikely(input_state_on))
+		input_state_box(line, ok ? "ok" : "cancel");
 	free(line);
 	return ok;
 }
@@ -4019,6 +4027,8 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 			stage2_trace_on_message(msg_idx);
 		if (config.echo)
 			echo_message(msg_idx);
+		if (unlikely(input_state_on))
+			input_state_message(msg_idx);
 		if (ain->msgf <= 0) {
 			// v14 (Dohna Dohna CN): the AIN header declares msgf=0, but
 			// the game ships the standard handler as a plain function

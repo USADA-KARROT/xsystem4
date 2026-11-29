@@ -14,18 +14,24 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+// The call frames (call_stack), which the state file reports.
+#define VM_PRIVATE
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <SDL.h>
 #include "system4.h"
 #include "system4/ain.h"
+#include "system4/file.h"
+#include "system4/string.h"
 #include "queue.h"
 #include "gfx/gfx.h"
 #include "gfx/private.h"
@@ -403,9 +409,12 @@ enum mouse_pos_source mouse_peek_pos(int *x, int *y)
  * at most AUTO_INPUT_COORD_MAX away from 0 and a wheel turns at most
  * AUTO_INPUT_NOTCHES_MAX notches; beyond that the step is not understood.
  *
- * XSYS4_AUTO_CLICK=<ms>, when there is no XSYS4_AUTO_CLICK_SEQ, clicks every
- * <ms> at XSYS4_AUTO_CLICK_X/Y (default 350,180), at most
- * XSYS4_AUTO_CLICK_COUNT times if that is given.
+ * XSYS4_AUTO_CLICK=<ms>, when there is no XSYS4_AUTO_CLICK_SEQ and no
+ * XSYS4_AUTO_INPUT_FILE, clicks every <ms> at XSYS4_AUTO_CLICK_X/Y (default
+ * 350,180), at most XSYS4_AUTO_CLICK_COUNT times if that is given.
+ *
+ * XSYS4_AUTO_INPUT_FILE=<path> adds steps while the program runs, after
+ * those of XSYS4_AUTO_CLICK_SEQ if it is set as well; see auto_file below.
  */
 enum auto_step_kind { AUTO_CLICK, AUTO_MOVE, AUTO_DOWN, AUTO_UP, AUTO_WHEEL, AUTO_KEY };
 
@@ -429,7 +438,15 @@ static struct {
 	bool given;			// a schedule was given (understood or not)
 	struct auto_step *steps;
 	int nr_steps;
+	int cap;			// steps allocated
 	int next;			// the next step to start
+	// Steps dropped from the front once over (auto_input_drop_done):
+	// steps[i] is step number base + i in the log.
+	int base;
+	uint32_t t_offset;		// added to the times of the steps being added
+	// auto_file_line_check: the steps are not added, only looked at, and
+	// past_range is set if t_offset puts a time past the clock's range.
+	bool checking, past_range;
 	bool busy;			// steps[next - 1] is going on
 	uint32_t started;
 	int from_x, from_y;		// where a move with MS set out from
@@ -514,17 +531,28 @@ static const char *auto_step_describe(const struct auto_step *s, char *buf, size
 
 static void auto_input_add(struct auto_step s)
 {
+	if (auto_input.checking) {
+		auto_input.past_range |= (uint64_t)s.t + auto_input.t_offset > UINT32_MAX;
+		return;
+	}
+	// A time relative to when its line was read; auto_file_line_check
+	// refused the line if this puts one past the clock's range.
+	s.t += auto_input.t_offset;
+	if (auto_input.nr_steps == auto_input.cap) {
+		auto_input.cap = auto_input.cap ? auto_input.cap * 2 : 16;
+		auto_input.steps = xrealloc(auto_input.steps, auto_input.cap * sizeof(struct auto_step));
+	}
 	int i = auto_input.nr_steps++;
-	auto_input.steps = xrealloc(auto_input.steps, auto_input.nr_steps * sizeof(struct auto_step));
 	auto_input.steps[i] = s;
+	int n = auto_input.base + i;
 	if (s.first_form) {
-		WARNING("Auto-click seq[%d]: t=%dms pos=(%d,%d)", i, (int)s.t, s.x, s.y);
+		WARNING("Auto-click seq[%d]: t=%dms pos=(%d,%d)", n, (int)s.t, s.x, s.y);
 	} else if (s.kind == AUTO_KEY) {
 		char d[32];
-		WARNING("Auto-input seq[%d]: %s t=%ums", i, auto_step_describe(&s, d, sizeof(d)), s.t);
+		WARNING("Auto-input seq[%d]: %s t=%ums", n, auto_step_describe(&s, d, sizeof(d)), s.t);
 	} else {
 		char d[32];
-		WARNING("Auto-input seq[%d]: %s t=%ums pos=(%d,%d)", i,
+		WARNING("Auto-input seq[%d]: %s t=%ums pos=(%d,%d)", n,
 				auto_step_describe(&s, d, sizeof(d)), s.t, s.x, s.y);
 	}
 }
@@ -695,6 +723,9 @@ int input_auto_load(const char *spec)
 	return auto_input.nr_steps;
 }
 
+static void auto_file_init(const char *path);
+static void auto_state_init(const char *path);
+
 static void auto_input_load_env(void)
 {
 	if (auto_input.loaded)
@@ -703,13 +734,25 @@ static void auto_input_load_env(void)
 	no_desktop_warp = nw && *nw && strcmp(nw, "0");
 	if (no_desktop_warp)
 		WARNING("Auto-input: XSYS4_NO_DESKTOP_WARP: a move of the HLLs moves the program's pointer, not the desktop cursor");
+	const char *state = getenv("XSYS4_STATE_FILE");
+	if (state && *state)
+		auto_state_init(state);
+	const char *file = getenv("XSYS4_AUTO_INPUT_FILE");
+	if (file && !*file)
+		file = NULL;
 	const char *senv = getenv("XSYS4_AUTO_CLICK_SEQ");
 	if (senv && *senv) {
 		if (!input_auto_load(senv))
 			WARNING("Auto-input: no step understood; the desktop cursor is not moved all the same");
+		if (file)
+			auto_file_init(file);
 		return;
 	}
 	input_auto_load(NULL);
+	if (file) {
+		auto_file_init(file);
+		return;
+	}
 	const char *env = getenv("XSYS4_AUTO_CLICK");
 	auto_input.interval = env ? atoi(env) : 0;
 	const char *cx = getenv("XSYS4_AUTO_CLICK_X");
@@ -762,7 +805,7 @@ static void auto_input_sequence(uint32_t now)
 			if (elapsed >= s->ms) {
 				key_state[s->key] = false;
 				auto_input.busy = false;
-				WARNING("Auto-input #%d released key %d at %ums", auto_input.next - 1, s->key, now);
+				WARNING("Auto-input #%d released key %d at %ums", auto_input.base + auto_input.next - 1, s->key, now);
 			}
 			return;
 		}
@@ -771,7 +814,7 @@ static void auto_input_sequence(uint32_t now)
 				auto_input_button(s->button, false);
 				auto_input.busy = false;
 				if (!s->first_form)
-					WARNING("Auto-input #%d released %c at %ums", auto_input.next - 1,
+					WARNING("Auto-input #%d released %c at %ums", auto_input.base + auto_input.next - 1,
 							auto_button_name(s->button), now);
 			}
 			return;
@@ -782,10 +825,10 @@ static void auto_input_sequence(uint32_t now)
 					&& !SDL_TICKS_PASSED(now, auto_input.notch_at + AUTO_INPUT_READ_WAIT))
 				return;
 			if (auto_input.notches_left > 0) {
-				auto_input_notch(s, auto_input.next - 1, now);
+				auto_input_notch(s, auto_input.base + auto_input.next - 1, now);
 			} else {
 				auto_input.busy = false;
-				WARNING("Auto-input #%d wheel read at %ums (input update %u)", auto_input.next - 1,
+				WARNING("Auto-input #%d wheel read at %ums (input update %u)", auto_input.base + auto_input.next - 1,
 						now, input_reads);
 			}
 			return;
@@ -794,7 +837,7 @@ static void auto_input_sequence(uint32_t now)
 		if (elapsed >= s->ms) {
 			pointer_set(MOUSE_POS_AUTO, s->x, s->y);
 			auto_input.busy = false;
-			WARNING("Auto-input #%d arrived at %ums game=(%d,%d)", auto_input.next - 1, now, s->x, s->y);
+			WARNING("Auto-input #%d arrived at %ums game=(%d,%d)", auto_input.base + auto_input.next - 1, now, s->x, s->y);
 		} else {
 			// In 64 bits: the first form takes any int as a coordinate.
 			int64_t dx = (int64_t)s->x - auto_input.from_x, dy = (int64_t)s->y - auto_input.from_y;
@@ -848,21 +891,21 @@ static void auto_input_sequence(uint32_t now)
 		break;
 	}
 	if (s->first_form) {
-		WARNING("Auto-click seq #%d at %ums game=(%d,%d)", i, now, s->x, s->y);
+		WARNING("Auto-click seq #%d at %ums game=(%d,%d)", auto_input.base + i, now, s->x, s->y);
 	} else if (s->kind == AUTO_KEY) {
-		WARNING("Auto-input #%d %s at %ums", i, auto_step_describe(s, d, sizeof(d)), now);
+		WARNING("Auto-input #%d %s at %ums", auto_input.base + i, auto_step_describe(s, d, sizeof(d)), now);
 	} else if (s->kind == AUTO_MOVE && s->ms) {
-		WARNING("Auto-input #%d %s at %ums from=(%d,%d) to=(%d,%d)", i, auto_step_describe(s, d, sizeof(d)),
+		WARNING("Auto-input #%d %s at %ums from=(%d,%d) to=(%d,%d)", auto_input.base + i, auto_step_describe(s, d, sizeof(d)),
 				now, auto_input.from_x, auto_input.from_y, s->x, s->y);
 	} else {
-		WARNING("Auto-input #%d %s at %ums game=(%d,%d)", i, auto_step_describe(s, d, sizeof(d)),
+		WARNING("Auto-input #%d %s at %ums game=(%d,%d)", auto_input.base + i, auto_step_describe(s, d, sizeof(d)),
 				now, s->x, s->y);
 	}
 	if (s->kind == AUTO_WHEEL)
-		auto_input_notch(s, i, now);
+		auto_input_notch(s, auto_input.base + i, now);
 }
 
-void input_auto_update(uint32_t now)
+static void auto_input_run(uint32_t now)
 {
 	if (auto_input.nr_steps > 0) {
 		auto_input_sequence(now);
@@ -886,6 +929,678 @@ void input_auto_update(uint32_t now)
 					auto_input.x, auto_input.y);
 		auto_input.last = now;
 	}
+}
+
+/*
+ * Steps added while the program runs, a test facility for a driver that
+ * plays by looking at the state file (below) and the shots it asks for:
+ * XSYS4_AUTO_INPUT_FILE=<path> names a file that the driver appends lines
+ * to. At most every AUTO_INPUT_FILE_POLL ms, input_auto_update looks at its
+ * size and reads what was appended since; each complete line (up to a line
+ * break) is read once, a line not complete yet waits for its line break.
+ *
+ * A line is read as XSYS4_AUTO_CLICK_SEQ is: steps separated by ';', a '#'
+ * starts a comment, and the steps join the end of the schedule, so that
+ * they run after the ones before. A line that starts with '@' gives its
+ * times relative to when it was read: "@0,640,368" clicks as soon as the
+ * steps before it are over. A line is refused whole, with a warning, if the
+ * time field of any of its parts reads negative ('-' and a digit, "-0" too:
+ * the first field of a part that starts with a digit, '+' or '-', else the
+ * field after its first ','), even a part that is not a step understood, or
+ * if '@' puts the time of a step of it past the clock's range (UINT32_MAX
+ * ms): such a step would never come, and the steps after it would wait for
+ * it. A large time in the range is waited for as given. In the first form,
+ * a time past int's range is not refused: sscanf's %d reads it as it always
+ * did, to no defined value.
+ * Further, out of the schedule's steps:
+ *   shot,NAME                asks for a shot of the screen, taken at the
+ *                            next frame (gfx_swap) as the periodic shots of
+ *                            XSYS4_SCREENSHOT_DIR are and into that
+ *                            directory, as NAME.png: written to
+ *                            NAME.png.part and renamed once whole. NAME is
+ *                            1 to AUTO_SHOT_NAME_MAX letters, digits, '-'
+ *                            and '_', and is refused if it starts with
+ *                            "xsys4_" in any case (the periodic shots'
+ *                            names), if the path of NAME.png.part would not
+ *                            fit in PATH_MAX, if the file or NAME.png.part
+ *                            is there or the name is waiting already, or if
+ *                            AUTO_SHOTS_WAITING_MAX shots are waiting.
+ * A read that took lines writes one line to the log with what it took; a
+ * step that is not understood is skipped with a warning.
+ *
+ * The file is meant to be appended to. It is read from its start again when
+ * it is another file (a rename put another one in its place), when it is
+ * shorter than what was read (cut short), and when it is there again after
+ * it was not; a file cut short and written again past what was read before
+ * the next look is not seen as such. Nothing blocks: a file that is not
+ * there or is not a regular file (a FIFO is never opened), or that is there
+ * but cannot be opened, is warned about once and looked at again later; the
+ * state file gives which. A line longer than AUTO_INPUT_LINE_MAX
+ * characters is skipped with a warning. While AUTO_INPUT_WAITING_MAX steps
+ * wait to start, no further line is taken; the rest is read as they start.
+ * The steps that are over are dropped from the front of the schedule, and
+ * the log numbers the steps on across that.
+ */
+#define AUTO_INPUT_FILE_POLL 50
+#define AUTO_INPUT_LINE_MAX 4096
+#define AUTO_INPUT_WAITING_MAX 4096
+#define AUTO_INPUT_READ_MAX 65536	// bytes read in one look
+#define AUTO_SHOT_NAME_MAX 64
+#define AUTO_SHOTS_WAITING_MAX 16
+
+enum auto_file_status { AUTO_FILE_READING, AUTO_FILE_MISSING, AUTO_FILE_NOT_REGULAR, AUTO_FILE_UNSEEN };
+
+static struct {
+	char *path;			// NULL: off
+	enum auto_file_status status;
+	dev_t dev;
+	ino_t ino;
+	bool looked;
+	uint32_t looked_at;
+	long long offset;		// bytes read into buf so far
+	char buf[AUTO_INPUT_LINE_MAX + 1];
+	int len;			// of them in buf: a line not complete yet
+	bool skipping;			// a line too long, until its line break
+	bool stalled;			// AUTO_INPUT_WAITING_MAX steps were waiting
+	bool open_failed;		// the last try to open it failed
+	unsigned lines, not_understood, too_long, refused;
+	// shots asked for, in the order asked
+	const char *shot_dir;
+	char shots[AUTO_SHOTS_WAITING_MAX][AUTO_SHOT_NAME_MAX + 5];
+	int first_shot;
+	unsigned shots_asked;
+} auto_file;
+
+int input_auto_shots_waiting;
+
+static void auto_file_init(const char *path)
+{
+	auto_file.path = xstrdup(path);
+	auto_file.status = AUTO_FILE_UNSEEN;
+	const char *dir = getenv("XSYS4_SCREENSHOT_DIR");
+	auto_file.shot_dir = dir && *dir ? dir : NULL;
+	// As with a schedule: a move of the HLLs does not move the desktop cursor.
+	auto_input.given = true;
+	WARNING("Auto-input file: %s, read as it grows (looked at every %d ms)", path, AUTO_INPUT_FILE_POLL);
+}
+
+// The steps that are over, from the front (a step going on stays).
+static void auto_input_drop_done(void)
+{
+	int drop = auto_input.busy ? auto_input.next - 1 : auto_input.next;
+	if (drop <= 0)
+		return;
+	memmove(auto_input.steps, auto_input.steps + drop, (auto_input.nr_steps - drop) * sizeof(struct auto_step));
+	auto_input.nr_steps -= drop;
+	auto_input.next -= drop;
+	auto_input.base += drop;
+}
+
+static bool auto_shot_name_ok(const char *name)
+{
+	size_t n = strlen(name);
+	if (n == 0 || n > AUTO_SHOT_NAME_MAX)
+		return false;
+	for (const char *c = name; *c; c++) {
+		if (!isalnum((unsigned char)*c) && *c != '-' && *c != '_')
+			return false;
+	}
+	return true;
+}
+
+static bool auto_shot_file_there(const char *name, const char *suffix)
+{
+	char path[PATH_MAX];
+	struct stat st;
+	snprintf(path, sizeof(path), "%s/%s.png%s", auto_file.shot_dir, name, suffix);
+	return !lstat(path, &st);
+}
+
+// shot,NAME: `name` is what follows "shot," (or "" when nothing does).
+static bool auto_shot_ask(char *name)
+{
+	while (*name == ' ' || *name == '\t')
+		name++;
+	char *e = name + strlen(name);
+	while (e > name && (e[-1] == ' ' || e[-1] == '\t'))
+		*--e = '\0';
+	char why[96] = "";
+	if (!auto_file.shot_dir) {
+		snprintf(why, sizeof(why), "XSYS4_SCREENSHOT_DIR is not set");
+	} else if (!auto_shot_name_ok(name)) {
+		snprintf(why, sizeof(why), "a name is 1 to %d letters, digits, '-' and '_'", AUTO_SHOT_NAME_MAX);
+	} else if (!strncasecmp(name, "xsys4_", 6)) {
+		snprintf(why, sizeof(why), "the periodic shots have names that start with xsys4_");
+	} else if (input_auto_shots_waiting >= AUTO_SHOTS_WAITING_MAX) {
+		snprintf(why, sizeof(why), "%d shots are waiting", AUTO_SHOTS_WAITING_MAX);
+	} else if (snprintf(NULL, 0, "%s/%s.png.part", auto_file.shot_dir, name) >= PATH_MAX) {
+		snprintf(why, sizeof(why), "the path is too long");
+	} else if (auto_shot_file_there(name, "") || auto_shot_file_there(name, ".part")) {
+		snprintf(why, sizeof(why), "the file is there");
+	} else {
+		char file[AUTO_SHOT_NAME_MAX + 5];
+		snprintf(file, sizeof(file), "%s.png", name);
+		for (int i = 0; i < input_auto_shots_waiting; i++) {
+			if (!strcmp(auto_file.shots[(auto_file.first_shot + i) % AUTO_SHOTS_WAITING_MAX], file))
+				snprintf(why, sizeof(why), "asked for already");
+		}
+	}
+	if (*why) {
+		WARNING("Auto-input file: shot %.80s refused: %s", name, why);
+		return false;
+	}
+	int k = (auto_file.first_shot + input_auto_shots_waiting++) % AUTO_SHOTS_WAITING_MAX;
+	snprintf(auto_file.shots[k], sizeof(auto_file.shots[k]), "%s.png", name);
+	auto_file.shots_asked++;
+	WARNING("Auto-input file: shot %s asked for (%d waiting)", auto_file.shots[k], input_auto_shots_waiting);
+	return true;
+}
+
+const char *input_auto_shot_next(void)
+{
+	static char path[PATH_MAX];
+	if (input_auto_shots_waiting <= 0)
+		return NULL;
+	const char *name = auto_file.shots[auto_file.first_shot];
+	snprintf(path, sizeof(path), "%s/%s", auto_file.shot_dir, name);
+	auto_file.first_shot = (auto_file.first_shot + 1) % AUTO_SHOTS_WAITING_MAX;
+	input_auto_shots_waiting--;
+	input_state_shot(name);
+	return path;
+}
+
+// A step of a line without the blanks around it.
+static char *auto_file_trim(char *tok)
+{
+	while (*tok == ' ' || *tok == '\t' || *tok == '\r')
+		tok++;
+	char *e = tok + strlen(tok);
+	while (e > tok && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
+		*--e = '\0';
+	return tok;
+}
+
+static bool auto_file_is_shot(const char *tok)
+{
+	return !strncasecmp(tok, "shot", 4) && (tok[4] == ',' || tok[4] == '\0');
+}
+
+// Why the steps of a line (a copy, which this cuts up) are refused, or NULL:
+// a time field that reads negative in any part, a step understood or not
+// (the first field of a part that starts with a digit, '+' or '-', else the
+// field after its first ','), or the time of a step understood that is past
+// the clock's range with t_offset added.
+static const char *auto_file_line_check(char *line)
+{
+	char *saveptr;
+	for (char *tok = strtok_r(line, ";", &saveptr); tok; tok = strtok_r(NULL, ";", &saveptr)) {
+		tok = auto_file_trim(tok);
+		if (!*tok || auto_file_is_shot(tok))
+			continue;
+		const char *t = tok;
+		if (!isdigit((unsigned char)*t) && *t != '-' && *t != '+') {
+			t = strchr(t, ',');
+			t = t ? t + 1 : "";
+			while (*t == ' ' || *t == '\t')
+				t++;
+		}
+		if (*t == '-' && isdigit((unsigned char)t[1]))
+			return "a negative time";
+		auto_input.checking = true;
+		auto_input.past_range = false;
+		auto_input_parse_step(tok);
+		auto_input.checking = false;
+		if (auto_input.past_range)
+			return "a time past the clock's range";
+	}
+	return NULL;
+}
+
+// One complete line (without its line break), read at `now`.
+static void auto_file_line(char *line, uint32_t now, int *shots)
+{
+	char *c = strchr(line, '#');
+	if (c)
+		*c = '\0';
+	while (*line == ' ' || *line == '\t' || *line == '\r')
+		line++;
+	bool relative = *line == '@';
+	line += relative;
+	auto_input.t_offset = relative ? now : 0;
+	char check[AUTO_INPUT_LINE_MAX + 1];
+	snprintf(check, sizeof(check), "%s", line);
+	const char *why = auto_file_line_check(check);
+	if (why) {
+		auto_file.refused++;
+		WARNING("Auto-input file: line %u refused, none of its steps taken: %s: %.80s", auto_file.lines, why, line);
+		auto_input.t_offset = 0;
+		return;
+	}
+	char *saveptr;
+	for (char *tok = strtok_r(line, ";", &saveptr); tok; tok = strtok_r(NULL, ";", &saveptr)) {
+		tok = auto_file_trim(tok);
+		if (!*tok)
+			continue;
+		if (auto_file_is_shot(tok)) {
+			*shots += auto_shot_ask(tok + 4 + (tok[4] == ','));
+			continue;
+		}
+		char copy[128];
+		snprintf(copy, sizeof(copy), "%s", tok);
+		if (!auto_input_parse_step(tok)) {
+			auto_file.not_understood++;
+			WARNING("Auto-input file: line %u: step not understood, skipped: %s", auto_file.lines, copy);
+		}
+	}
+	auto_input.t_offset = 0;
+}
+
+// Takes the complete lines in the buffer, keeps what is left of a line not
+// complete yet; false when steps wait at the maximum.
+static bool auto_file_take(uint32_t now, int *lines, int *shots)
+{
+	char *buf = auto_file.buf;
+	int start = 0;
+	bool more = true;
+	while (start < auto_file.len) {
+		char *nl = memchr(buf + start, '\n', auto_file.len - start);
+		if (!nl)
+			break;
+		if (auto_file.skipping) {
+			// the end of a line too long, counted when it was found
+			auto_file.skipping = false;
+		} else if (auto_input.nr_steps - auto_input.next >= AUTO_INPUT_WAITING_MAX) {
+			if (!auto_file.stalled)
+				WARNING("Auto-input file: %d steps are waiting; the next lines are taken as they start",
+						AUTO_INPUT_WAITING_MAX);
+			auto_file.stalled = true;
+			more = false;
+			break;
+		} else {
+			*nl = '\0';
+			auto_file.lines++;
+			(*lines)++;
+			auto_file_line(buf + start, now, shots);
+		}
+		start = nl + 1 - buf;
+	}
+	if (more)
+		auto_file.stalled = false;
+	if (auto_file.skipping)
+		start = auto_file.len;
+	memmove(buf, buf + start, auto_file.len - start);
+	auto_file.len -= start;
+	if (!auto_file.skipping && auto_file.len == (int)sizeof(auto_file.buf) && !memchr(buf, '\n', auto_file.len)) {
+		auto_file.lines++;
+		auto_file.too_long++;
+		(*lines)++;
+		WARNING("Auto-input file: line %u is too long (over %d characters), skipped", auto_file.lines,
+				AUTO_INPUT_LINE_MAX);
+		auto_file.skipping = true;
+		auto_file.len = 0;
+	}
+	return more;
+}
+
+// Read from the start of the file again.
+static void auto_file_restart(enum auto_file_status status, const struct stat *st)
+{
+	auto_file.status = status;
+	auto_file.offset = 0;
+	auto_file.len = 0;
+	auto_file.skipping = false;
+	auto_file.open_failed = false;
+	if (st) {
+		auto_file.dev = st->st_dev;
+		auto_file.ino = st->st_ino;
+	}
+}
+
+static void auto_file_poll(uint32_t now)
+{
+	if (auto_file.looked && now - auto_file.looked_at < AUTO_INPUT_FILE_POLL)
+		return;
+	auto_file.looked = true;
+	auto_file.looked_at = now;
+	struct stat st;
+	if (stat(auto_file.path, &st)) {
+		if (auto_file.status != AUTO_FILE_MISSING)
+			WARNING("Auto-input file: cannot read %s: %s; looked at again later", auto_file.path, strerror(errno));
+		auto_file_restart(AUTO_FILE_MISSING, NULL);
+		return;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		if (auto_file.status != AUTO_FILE_NOT_REGULAR)
+			WARNING("Auto-input file: %s is not a regular file; not read", auto_file.path);
+		auto_file_restart(AUTO_FILE_NOT_REGULAR, NULL);
+		return;
+	}
+	if (auto_file.status != AUTO_FILE_READING) {
+		auto_file_restart(AUTO_FILE_READING, &st);
+	} else if (st.st_dev != auto_file.dev || st.st_ino != auto_file.ino) {
+		WARNING("Auto-input file: %s is another file now; read from its start", auto_file.path);
+		auto_file_restart(AUTO_FILE_READING, &st);
+	} else if (st.st_size < auto_file.offset) {
+		WARNING("Auto-input file: %s is shorter than what was read (%lld of %lld bytes); read from its start",
+				auto_file.path, (long long)st.st_size, auto_file.offset);
+		auto_file_restart(AUTO_FILE_READING, &st);
+	}
+
+	auto_input_drop_done();
+	int lines = 0, shots = 0, added = auto_input.base + auto_input.nr_steps;
+	unsigned not_understood = auto_file.not_understood, too_long = auto_file.too_long, refused = auto_file.refused;
+	long long budget = AUTO_INPUT_READ_MAX;
+	FILE *f = NULL;
+	while (auto_file_take(now, &lines, &shots) && auto_file.offset < st.st_size && budget > 0) {
+		if (!f) {
+			f = file_open_utf8(auto_file.path, "rb");
+			if (!f) {
+				if (!auto_file.open_failed)
+					WARNING("Auto-input file: cannot open %s: %s; tried again later", auto_file.path,
+							strerror(errno));
+				auto_file.open_failed = true;
+				break;
+			}
+			auto_file.open_failed = false;
+			if (fseeko(f, auto_file.offset, SEEK_SET))
+				break;
+		}
+		long long want = (long long)sizeof(auto_file.buf) - auto_file.len;
+		if (want > st.st_size - auto_file.offset)
+			want = st.st_size - auto_file.offset;
+		if (want > budget)
+			want = budget;
+		size_t n = fread(auto_file.buf + auto_file.len, 1, want, f);
+		if (n == 0)
+			break;
+		auto_file.len += n;
+		auto_file.offset += n;
+		budget -= n;
+	}
+	if (f)
+		fclose(f);
+	if (lines > 0) {
+		WARNING("Auto-input file: read %d line(s) at %ums to byte %lld: %d step(s) added, %u not understood,"
+				" %u line(s) with a bad time, %u overlong, %d shot(s); %d step(s) waiting", lines, now,
+				auto_file.offset - auto_file.len, auto_input.base + auto_input.nr_steps - added,
+				auto_file.not_understood - not_understood, auto_file.refused - refused,
+				auto_file.too_long - too_long, shots, auto_input.nr_steps - auto_input.next);
+	}
+}
+
+/*
+ * The state file, a test facility: XSYS4_STATE_FILE=<path> is written at
+ * once and then every AUTO_STATE_INTERVAL ms of input_auto_update, as JSON
+ * in UTF-8, to "<path>.tmp" and renamed over <path> once whole, so that a
+ * reader never sees part of it. A write that fails leaves the last one in
+ * place and is warned about once. It holds:
+ *   ticks, writes      SDL_GetTicks() then; the writes so far, this one too
+ *   depth, bottom, top the call frames: their number, the bottom
+ *                      AUTO_STATE_BOTTOM from the bottom up and the top
+ *                      AUTO_STATE_TOP from the top down (none twice), each
+ *                      its function's number and name
+ *   frames             the names of the functions of the call frames from
+ *                      the bottom up, at most the bottom AUTO_STATE_FRAMES
+ *                      (a scene's frame can be deeper than bottom and
+ *                      below top)
+ *   message            the last message the script showed (MSG): how many
+ *                      so far, its number (-1 for none) and text
+ *   steps              the schedule's steps added, started and waiting, and
+ *                      next_t, the time the next step to start waits for
+ *                      (null when none waits); it starts then, or when the
+ *                      step before it is over if that is later
+ *   input_file         XSYS4_AUTO_INPUT_FILE's reader: its status (reading,
+ *                      cannot open, missing, not regular, off), the lines
+ *                      and bytes taken, lines not understood, lines refused,
+ *                      lines too long
+ *   box                the message boxes vm_ask showed or answered without
+ *                      asking: how many, whether one is open (written at
+ *                      once when one opens, since it holds the program up),
+ *                      the last one's text on one line and answer
+ *   shot               the last shot handed to the writer (periodic or
+ *                      asked for; its file may not be whole yet, and one
+ *                      that could not be written is only in the log), the
+ *                      shots handed to it and those waiting
+ * Texts of the game are given in UTF-8 (game_to_utf8); a byte that is not
+ * UTF-8 is given as U+FFFD. On Windows the file is removed before the
+ * rename (not built, not tried).
+ */
+#define AUTO_STATE_INTERVAL 500
+#define AUTO_STATE_BOTTOM 8
+#define AUTO_STATE_TOP 4
+#define AUTO_STATE_FRAMES 64
+
+bool input_state_on;
+
+static struct {
+	char *path, *tmp;
+	bool written;
+	uint32_t written_at;
+	unsigned writes;
+	bool warned;
+	int msg;
+	unsigned msgs;
+	unsigned boxes;
+	bool box_open;
+	char *box_text;
+	const char *box_answer;
+	char shot[AUTO_SHOT_NAME_MAX + 32];
+	unsigned shots;
+} auto_state;
+
+static void auto_state_init(const char *path)
+{
+	auto_state.path = xstrdup(path);
+	size_t n = strlen(path) + 5;
+	auto_state.tmp = xmalloc(n);
+	snprintf(auto_state.tmp, n, "%s.tmp", path);
+	auto_state.msg = -1;
+	auto_state.box_answer = "";
+	input_state_on = true;
+	WARNING("State file: %s, written every %d ms", path, AUTO_STATE_INTERVAL);
+}
+
+struct auto_json {
+	char *s;
+	size_t len, cap;
+};
+
+static void aj_put(struct auto_json *j, const char *fmt, ...)
+{
+	va_list ap;
+	for (;;) {
+		size_t room = j->cap - j->len;
+		va_start(ap, fmt);
+		int n = vsnprintf(j->s + j->len, room, fmt, ap);
+		va_end(ap);
+		if (n < 0)
+			return;
+		if ((size_t)n < room) {
+			j->len += n;
+			return;
+		}
+		j->cap = j->cap * 2 + n;
+		j->s = xrealloc(j->s, j->cap);
+	}
+}
+
+// Length of the UTF-8 character at s, 0 if it is not one.
+static int aj_utf8_len(const unsigned char *s)
+{
+	int n = s[0] < 0x80 ? 1 : s[0] >= 0xc2 && s[0] < 0xe0 ? 2 : s[0] >= 0xe0 && s[0] < 0xf0 ? 3
+		: s[0] >= 0xf0 && s[0] < 0xf5 ? 4 : 0;
+	for (int i = 1; i < n; i++) {
+		if ((s[i] & 0xc0) != 0x80)
+			return 0;
+	}
+	if ((n == 3 && s[0] == 0xe0 && s[1] < 0xa0) || (n == 3 && s[0] == 0xed && s[1] >= 0xa0)
+			|| (n == 4 && s[0] == 0xf0 && s[1] < 0x90) || (n == 4 && s[0] == 0xf4 && s[1] >= 0x90))
+		return 0;
+	return n;
+}
+
+// A JSON string of a UTF-8 text.
+static void aj_str(struct auto_json *j, const char *text)
+{
+	aj_put(j, "\"");
+	for (const unsigned char *s = (const unsigned char *)(text ? text : ""); *s; ) {
+		int n = aj_utf8_len(s);
+		if (n == 0) {
+			aj_put(j, "\\ufffd");
+			s++;
+		} else if (n > 1) {
+			aj_put(j, "%.*s", n, (const char *)s);
+			s += n;
+		} else {
+			unsigned char c = *s++;
+			if (c == '"' || c == '\\')
+				aj_put(j, "\\%c", c);
+			else if (c == '\n')
+				aj_put(j, "\\n");
+			else if (c == '\t')
+				aj_put(j, "\\t");
+			else if (c == '\r')
+				aj_put(j, "\\r");
+			else if (c < 0x20)
+				aj_put(j, "\\u%04x", c);
+			else
+				aj_put(j, "%c", c);
+		}
+	}
+	aj_put(j, "\"");
+}
+
+// A JSON string of a text in the game's encoding.
+static void aj_game_str(struct auto_json *j, const char *text)
+{
+	char *u = text && *text ? game_to_utf8(text, 0) : NULL;
+	aj_str(j, u);
+	free(u);
+}
+
+static const char *aj_frame_name(int i)
+{
+	int fno = call_stack[i].fno;
+	return ain && fno >= 0 && fno < ain->nr_functions ? ain->functions[fno].name : NULL;
+}
+
+static void aj_frame(struct auto_json *j, int i, bool comma)
+{
+	aj_put(j, "%s{\"fno\":%d,\"name\":", comma ? "," : "", call_stack[i].fno);
+	aj_game_str(j, aj_frame_name(i));
+	aj_put(j, "}");
+}
+
+static void auto_state_write(uint32_t now)
+{
+	struct auto_json j = { .s = xmalloc(4096), .cap = 4096 };
+	aj_put(&j, "{\"ticks\":%u,\"writes\":%u,\"depth\":%d,\"bottom\":[", now, auto_state.writes + 1, call_stack_ptr);
+	int bottom = call_stack_ptr < AUTO_STATE_BOTTOM ? call_stack_ptr : AUTO_STATE_BOTTOM;
+	for (int i = 0; i < bottom; i++)
+		aj_frame(&j, i, i > 0);
+	aj_put(&j, "],\"top\":[");
+	for (int i = call_stack_ptr - 1; i >= bottom && i >= call_stack_ptr - AUTO_STATE_TOP; i--)
+		aj_frame(&j, i, i < call_stack_ptr - 1);
+	aj_put(&j, "],\"frames\":[");
+	for (int i = 0; i < call_stack_ptr && i < AUTO_STATE_FRAMES; i++) {
+		aj_put(&j, i ? "," : "");
+		aj_game_str(&j, aj_frame_name(i));
+	}
+	aj_put(&j, "],\"message\":{\"count\":%u,\"no\":%d,\"text\":", auto_state.msgs, auto_state.msg);
+	bool msg_ok = ain && auto_state.msg >= 0 && auto_state.msg < ain->nr_messages && ain->messages[auto_state.msg];
+	aj_game_str(&j, msg_ok ? ain->messages[auto_state.msg]->text : NULL);
+	aj_put(&j, "},\"steps\":{\"added\":%d,\"started\":%d,\"waiting\":%d,\"busy\":%s,\"next_t\":",
+			auto_input.base + auto_input.nr_steps, auto_input.base + auto_input.next,
+			auto_input.nr_steps - auto_input.next, auto_input.busy ? "true" : "false");
+	if (auto_input.next < auto_input.nr_steps)
+		aj_put(&j, "%u}", auto_input.steps[auto_input.next].t);
+	else
+		aj_put(&j, "null}");
+	const char *status = !auto_file.path ? "off" : auto_file.status != AUTO_FILE_READING
+		? (auto_file.status == AUTO_FILE_NOT_REGULAR ? "not regular" : "missing")
+		: auto_file.open_failed ? "cannot open" : "reading";
+	aj_put(&j, ",\"input_file\":{\"status\":\"%s\",\"lines\":%u,\"bytes\":%lld,\"not_understood\":%u,\"refused\":%u,"
+			"\"too_long\":%u}", status, auto_file.lines, auto_file.offset - auto_file.len,
+			auto_file.not_understood, auto_file.refused, auto_file.too_long);
+	aj_put(&j, ",\"box\":{\"count\":%u,\"open\":%s,\"text\":", auto_state.boxes, auto_state.box_open ? "true" : "false");
+	aj_str(&j, auto_state.box_text);
+	aj_put(&j, ",\"answer\":");
+	aj_str(&j, auto_state.box_answer);
+	aj_put(&j, "},\"shot\":{\"last\":");
+	aj_str(&j, auto_state.shot);
+	aj_put(&j, ",\"count\":%u,\"waiting\":%d}}\n", auto_state.shots, input_auto_shots_waiting);
+
+	FILE *f = file_open_utf8(auto_state.tmp, "wb");
+	bool ok = f && fwrite(j.s, 1, j.len, f) == j.len;
+	int err = errno;
+	if (f && fclose(f) && ok) {
+		ok = false;
+		err = errno;
+	}
+#ifdef _WIN32
+	if (ok)
+		remove(auto_state.path);
+#endif
+	if (ok && rename(auto_state.tmp, auto_state.path)) {
+		ok = false;
+		err = errno;
+	}
+	if (!ok) {
+		if (f)
+			remove(auto_state.tmp);
+		if (!auto_state.warned)
+			WARNING("State file: cannot write %s: %s; not said again", auto_state.path, strerror(err));
+		auto_state.warned = true;
+	} else {
+		auto_state.writes++;
+	}
+	free(j.s);
+	auto_state.written = true;
+	auto_state.written_at = now;
+}
+
+static void auto_state_tick(uint32_t now)
+{
+	if (!auto_state.written || now - auto_state.written_at >= AUTO_STATE_INTERVAL)
+		auto_state_write(now);
+}
+
+void input_state_message(int msg)
+{
+	if (!input_state_on)
+		return;
+	auto_state.msg = msg;
+	auto_state.msgs++;
+}
+
+void input_state_box(const char *text, const char *answer)
+{
+	if (!input_state_on)
+		return;
+	if (!answer || !auto_state.box_open)
+		auto_state.boxes++;
+	auto_state.box_open = !answer;
+	free(auto_state.box_text);
+	auto_state.box_text = xstrdup(text ? text : "");
+	auto_state.box_answer = answer ? answer : "";
+	auto_state_write(SDL_GetTicks());
+}
+
+void input_state_shot(const char *name)
+{
+	if (!input_state_on)
+		return;
+	snprintf(auto_state.shot, sizeof(auto_state.shot), "%s", name);
+	auto_state.shots++;
+}
+
+void input_auto_update(uint32_t now)
+{
+	if (unlikely(auto_file.path != NULL))
+		auto_file_poll(now);
+	auto_input_run(now);
+	if (unlikely(input_state_on))
+		auto_state_tick(now);
 }
 
 void mouse_get_pos(int *x, int *y)

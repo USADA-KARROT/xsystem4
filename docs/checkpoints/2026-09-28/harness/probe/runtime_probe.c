@@ -185,6 +185,7 @@ static void init_probe(const char *path) {
 #include "construction_shapes_fixture.inc"
 #include "cg_deform_fixture.inc"
 #include "auto_input_fixture.inc"
+#include "live_input_fixture.inc"
 #include "hover_events_fixture.inc"
 #include "end_keys_fixture.inc"
 #include "wheel_events_fixture.inc"
@@ -333,6 +334,7 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"construction-shapes"))return test_construction_shapes();
     if(!strcmp(argv[2],"cg-deform"))return test_cg_deform();
     if(!strcmp(argv[2],"auto-input"))return test_auto_input();
+    if(!strcmp(argv[2],"live-input"))return test_live_input();
     if(!strcmp(argv[2],"hover-events"))return test_hover_events();
     if(!strcmp(argv[2],"end-keys"))return test_end_keys();
     if(!strcmp(argv[2],"wheel-events"))return test_wheel_events();
