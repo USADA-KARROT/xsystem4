@@ -956,6 +956,21 @@ void heap_struct_assign(int lval, int rval)
 	if (unlikely(!page_index_valid(rval))) {
 		return;
 	}
+	if (ain->version >= 14) {
+		// v14: the new page first, then the old one released. The
+		// original's member assignment retains each new value before it
+		// releases the old one (0x656f7c), so an object both pages share
+		// keeps its count and a source that only the destination holds is
+		// still there while it is copied.
+		struct page *copy = copy_page(heap[rval].page);
+		if (heap[lval].page) {
+			int saved_ref = heap[lval].ref;
+			delete_page(lval);
+			heap[lval].ref = saved_ref;
+		}
+		heap_set_page(lval, copy);
+		return;
+	}
 	if (heap[lval].page) {
 		// Save refcount: delete_page sets ref=0 (intended for heap_unref
 		// deferred-free path), but here the slot is being REUSED, not freed.

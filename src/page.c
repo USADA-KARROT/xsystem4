@@ -538,6 +538,134 @@ static union vm_value copy_string_payload(union vm_value v, enum ain_data_type h
 	return vm_copy(v, type);
 }
 
+/*
+ * v14: how a member that holds an object the original shares is copied. The
+ * original's member assignment (0x656d60) moves the slots of a wrap and an
+ * interface (and of type 87), retains the new object and releases the
+ * old one (0x656f7c); only the first slot is counted (an interface or a wrap
+ * of an interface wrap takes two, 0x653420 and 0x6537e0, and the second, a
+ * vtable offset, is a void member of its own here, moved as any other). An
+ * option moves its flag and then goes by its inner type (0x656da8), so an
+ * option of one of these shares too. An array is assigned element by
+ * element into the destination's own array (0x656f45 -> 0x67ffb0 ->
+ * 0x6801d0 -> 0x656d60), so a wrap or interface element is shared as well,
+ * also inside an option element.
+ *   SHARE_OBJECT  : a member declared as a wrap (not of a string: those go
+ *                   by option_wrap_string_payload, checked first), an
+ *                   interface, an interface wrap, or an option of one of
+ *                   these.
+ *   SHARE_ELEMENTS: a member declared as an array (rank 1) whose elements
+ *                   are such wraps or interfaces, or options of them.
+ * Not as the original: an interface wrap as a member itself (also in an
+ * option) is shared here, where the original fails the assignment (its type
+ * is beyond the table, 0x656d91); type 87 is not taken here (also not inside
+ * an option), so it is copied as before; the elements of an array of wraps
+ * of a string get new strings. This game's AIN has none of these members.
+ * Every other member is copied as before (nested struct values, options of a
+ * struct, delegates, strings and other arrays are new objects here; the
+ * original writes them into the destination's own objects).
+ */
+enum share_kind { SHARE_NONE, SHARE_OBJECT, SHARE_ELEMENTS };
+
+/* The member types member_share_kind can take (it reads the declaration,
+ * whose data is what variable_type gives for a struct, local or global
+ * page), so that most members skip the lookup. */
+static bool type_may_share(enum ain_data_type type)
+{
+	return type == AIN_WRAP || type == AIN_OPTION || type == AIN_IFACE || type == AIN_IFACE_WRAP
+		|| type == AIN_ARRAY;
+}
+
+static bool type_is_shared_object(const struct ain_type *t, bool through_option)
+{
+	while (through_option && t && t->data == AIN_OPTION)
+		t = t->array_type;
+	if (!t)
+		return false;
+	switch (t->data) {
+	case AIN_IFACE:
+	case AIN_IFACE_WRAP:
+		return true;
+	case AIN_WRAP:
+		for (const struct ain_type *in = t->array_type; in; in = in->array_type) {
+			if (in->data == AIN_STRING)
+				return false;
+			if (in->data != AIN_OPTION && in->data != AIN_WRAP)
+				break;
+		}
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* *layout: for an array of options, the slots one element takes (the value
+ * slots and the flag last); 0 for any other array. */
+static enum share_kind member_share_kind(struct page *page, int varno, int *layout)
+{
+	*layout = 0;
+	if (ain->version < 14)
+		return SHARE_NONE;
+	const struct ain_type *t = variable_decltype(page, varno);
+	if (!t)
+		return SHARE_NONE;
+	if (type_is_shared_object(t, true))
+		return SHARE_OBJECT;
+	const struct ain_type *e = t->array_type;
+	if (t->data != AIN_ARRAY || t->rank > 1 || !e)
+		return SHARE_NONE;
+	if ((e->data == AIN_WRAP || e->data == AIN_IFACE) && type_is_shared_object(e, false))
+		return SHARE_ELEMENTS;
+	if (e->data == AIN_OPTION && type_is_shared_object(e, true)) {
+		*layout = ss_type_slot_count(e);
+		return SHARE_ELEMENTS;
+	}
+	return SHARE_NONE;
+}
+
+/*
+ * The slot of a shared object, by what it holds: a live page slot (also one
+ * without a page) is shared and retained once more; anything else goes to
+ * vm_copy as before (0 or below and a handle that is not live are moved as
+ * they are and not retained, a live string slot gets a new string).
+ */
+static union vm_value share_payload(union vm_value v, enum ain_data_type type)
+{
+	if (v.i > 0 && heap_index_valid(v.i) && heap[v.i].type == VM_PAGE) {
+		heap_ref(v.i);
+		return v;
+	}
+	return vm_copy(v, type);
+}
+
+/*
+ * A member declared as an array of shared objects: a new array page with the
+ * same layout and the same values, each element slot that the page's own
+ * teardown releases (variable_type, not AIN_VOID) going through
+ * share_payload. Only a live slot holding a generic rank-1 array page (the
+ * page such a declaration gets) and, for options (layout above 1), only a
+ * page that records that layout (elem_slots, so the flags are void slots,
+ * moved); any other slot goes to vm_copy as before.
+ */
+static union vm_value share_elements(union vm_value v, enum ain_data_type type, int layout)
+{
+	if (v.i <= 0 || !heap_index_valid(v.i) || heap[v.i].type != VM_PAGE)
+		return vm_copy(v, type);
+	struct page *a = heap[v.i].page;
+	if (!a || a->type != ARRAY_PAGE || a->array.rank > 1
+	    || (a->a_type != AIN_ARRAY && a->a_type != AIN_REF_ARRAY))
+		return vm_copy(v, type);
+	if (layout && (layout < 2 || a->array.elem_slots != layout || a->nr_vars % layout))
+		return vm_copy(v, type);
+	struct page *dst = alloc_page(ARRAY_PAGE, a->index, a->nr_vars);
+	dst->array = a->array;
+	for (int i = 0; i < a->nr_vars; i++) {
+		enum ain_data_type et = variable_type(a, i, NULL, NULL);
+		dst->values[i] = et == AIN_VOID ? a->values[i] : share_payload(a->values[i], et);
+	}
+	return (union vm_value) { .i = heap_alloc_page(dst) };
+}
+
 struct page *copy_page(struct page *src)
 {
 	if (!src)
@@ -569,10 +697,16 @@ struct page *copy_page(struct page *src)
 		enum ain_data_type type = variable_type(src, i, NULL, NULL);
 		enum ain_data_type payload = type == AIN_OPTION || type == AIN_WRAP
 			? option_wrap_string_payload(variable_decltype(src, i)) : AIN_VOID;
+		enum share_kind share = SHARE_NONE;
+		int layout = 0;
 		if (type == AIN_OPTION && variable_option_is_value(src, i))
 			dst->values[i] = src->values[i];
 		else if (payload != AIN_VOID)
 			dst->values[i] = copy_string_payload(src->values[i], payload, type);
+		else if (type_may_share(type) && (share = member_share_kind(src, i, &layout)) == SHARE_OBJECT)
+			dst->values[i] = share_payload(src->values[i], type);
+		else if (share == SHARE_ELEMENTS)
+			dst->values[i] = share_elements(src->values[i], type, layout);
 		else
 			dst->values[i] = vm_copy(src->values[i], type);
 	}

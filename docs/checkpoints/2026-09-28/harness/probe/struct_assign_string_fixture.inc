@@ -27,8 +27,10 @@
  * Port strategy the expectations allow for: the page copy stays (the member
  * by member assignment in place is a later change), so a destination's
  * string is a new slot with the same text, not the old slot rewritten; an
- * option<struct>, wrap<struct> or interface payload is still deep-copied as
- * before (not the original's sharing; that is the later change too). For a
+ * option<struct> payload is still deep-copied as before (not written into
+ * the destination's own object; that is the later change too), and a
+ * wrap<struct> or interface payload is shared and retained once more, as the
+ * original does (struct-assign-share covers that rule). For a
  * member declared option<string> or a wrap of a string, by the slot the
  * payload holds: a live string is copied (option<string>) or shared and
  * retained (through a wrap); for option<string> a page slot without a page
@@ -68,8 +70,10 @@
  *        AIN has enum ones): SA6's checks on one of them.
  *   SA8  option<struct> with an object: deep-copied as before (a new object
  *        of the same struct; the source object's count unchanged).
- *   SA9  wrap<struct> (not member 0): deep-copied as before.
- *   SA10 interface: object deep-copied as before, the second slot moved.
+ *   SA9  wrap<struct> (not member 0): the object shared and retained once
+ *        more (deep-copied before struct-assign-share's change).
+ *   SA10 interface: the object shared and retained once more, the second
+ *        slot moved (deep-copied before struct-assign-share's change).
  *   SA11 A plain string member: a new string slot with the same text, as
  *        before.
  *   SA12 The destination's payload is a page slot without a page held by
@@ -521,8 +525,9 @@ static void sas7(void)
 		XC_CHECK(n == 0, "SA7 %d option member(s) of another value type, none of a shape the case can use", n);
 }
 
-/* An object deep-copied as before: a new live object of the same struct. */
-static void sas_object_member(const char *id, sas_pred pred, int extra_slot)
+/* An object deep-copied as before: a new live object of the same struct;
+ * with shared, the same object retained once more. */
+static void sas_object_member(const char *id, sas_pred pred, int extra_slot, bool shared)
 {
 	int sno, m;
 	if (!sas_find(pred, &sno, &m))
@@ -546,18 +551,23 @@ static void sas_object_member(const char *id, sas_pred pred, int extra_slot)
 	int r = sas_v(dst)[m].i;
 	printf("  %s %s.%s: object %s -> %s\n", id, ain->structures[sno].name, ain->structures[sno].members[m].name,
 	       sas_desc(obj), sas_desc(r));
-	XC_CHECK(r != obj && page_index_valid(r) && heap[r].page && heap[r].page->type == STRUCT_PAGE
-		 && heap[r].page->index == inner, "%s the member is %s, want a new object of struct %d (deep copy, as before)",
-		 id, sas_desc(r), inner);
-	XC_CHECK(HEAP_REF(obj) == oref, "%s the source object's count %d, was %d", id, HEAP_REF(obj), oref);
+	if (shared)
+		XC_CHECK(r == obj && HEAP_REF(obj) == oref + 1, "%s the member is %s, want the same object retained once more "
+			 "(ref %d)", id, sas_desc(r), oref + 1);
+	else
+		XC_CHECK(r != obj && page_index_valid(r) && heap[r].page && heap[r].page->type == STRUCT_PAGE
+			 && heap[r].page->index == inner, "%s the member is %s, want a new object of struct %d (deep copy, as "
+			 "before)", id, sas_desc(r), inner);
+	if (!shared)
+		XC_CHECK(HEAP_REF(obj) == oref, "%s the source object's count %d, was %d", id, HEAP_REF(obj), oref);
 	if (extra_slot)
 		XC_CHECK(sas_v(dst)[m + 1].i == sas_v(src)[m + 1].i, "%s the second slot %d, want %d", id, sas_v(dst)[m + 1].i,
 			 sas_v(src)[m + 1].i);
 	XC_CHECK(sas_pageless() == pl0, "%s %d page slot(s) without a page", id, sas_pageless() - pl0);
 }
 
-static void sas8(void) { sas_object_member("SA8", sas_p_opt_struct, 1); }
-static void sas9(void) { sas_object_member("SA9", sas_p_wrap_struct, 0); }
+static void sas8(void) { sas_object_member("SA8", sas_p_opt_struct, 1, false); }
+static void sas9(void) { sas_object_member("SA9", sas_p_wrap_struct, 0, true); }
 
 static void sas10(void)
 {
@@ -576,9 +586,8 @@ static void sas10(void)
 	int r = sas_v(dst)[m].i;
 	printf("  SA10 %s.%s: object %s -> %s, offset %d\n", ain->structures[sno].name, ain->structures[sno].members[m].name,
 	       sas_desc(obj), sas_desc(r), sas_v(dst)[m + 1].i);
-	XC_CHECK(r != obj && page_index_valid(r) && heap[r].page && heap[r].page->type == STRUCT_PAGE
-		 && heap[r].page->index == inner, "SA10 the member is %s, want a new object (deep copy, as before)", sas_desc(r));
-	XC_CHECK(sas_v(dst)[m + 1].i == 3 && HEAP_REF(obj) == oref, "SA10 offset %d, object count %d (was %d)",
+	XC_CHECK(r == obj, "SA10 the member is %s, want the same object (shared)", sas_desc(r));
+	XC_CHECK(sas_v(dst)[m + 1].i == 3 && HEAP_REF(obj) == oref + 1, "SA10 offset %d, object count %d (was %d, want +1)",
 		 sas_v(dst)[m + 1].i, HEAP_REF(obj), oref);
 	XC_CHECK(sas_pageless() == pl0, "SA10 %d page slot(s) without a page", sas_pageless() - pl0);
 }
