@@ -4,6 +4,16 @@
 
 所有輸出都寫到 repo 外的 `XS4_WORK`，repo 本身不會被弄髒。
 
+## struct 整體指派時 wrap 與 interface 成員的共用（2026-11-29）
+
+新增 `probe/struct_assign_share_fixture.inc` 的 `struct-assign-share`（29 案；沒有設 `XS4_SHARE_IMAGE` 時 22 案），全套由 160 增為 161 模式（程式 `6209fc3`）。既有探針只改了 `struct-assign-string` 的兩案期望（見下一節最後的註）。每案在自己的子行程裡跑；用到的 struct 與函式照名字在載入的 AIN 裡找（找不到時是環境失敗），成員也照名字找、要求恰好一個；存檔與快照寫到每案自己的暫存資料夾，案結束時刪掉。`XS4_SHARE_IMAGE` 指向一份引擎快照（rsm）時，把它複製進那一案的資料夾再讀（遊戲的 EX 檔取自 `XS4_GAME`），多跑戰鬥中用道具的 7 案；沒有設時這 7 案不列入案例表，模式的第一行寫明，最後一行只算跑了的案。**`verify-step.sh` 不帶這個變數，照它重跑時這個模式只跑 22 案，根因的那幾案（戰鬥中用道具、兩個對照、連用 50 次）不在內**；這一組用的是從實機試玩的存檔讀出來的一份快照的複本，不在倉庫裡。這個檔用 `struct_assign_string_fixture.inc` 的輔助函式，也用到 `resume_image_fixture.inc`、`save_persist_fixture.inc`、`base_ui_fixture.inc`、`first_overload_fixture.inc`，要放在它們之後（目前放在 `struct_assign_string_fixture.inc` 之後）。
+
+這個模式驗的是：v14 整體指派 struct（`SR_ASSIGN` → `heap_struct_assign` → `copy_page`，也包括成員是 −1 的那一支與較舊的 `Array.Fill`／`Array.Copy` 路）時，宣告為 wrap（內層不是字串）、interface、interface 的 wrap 與它們的 option 的成員共用同一個物件並多加一份參照，元素是 wrap（內層不是字串）或 interface、或是這幾種與 interface 的 wrap 的 option 的陣列成員得到新的陣列頁、元素共用；舊值只放一次；內容格不是活的物件、是字串或是沒有頁面的頁面格時照 README 寫的規則；interface 與 `wrap<iface_wrap>` 的第二格照搬不加參照；照舊是複本的成員（`option<struct>`、巢狀陣列、delegate、struct 值陣列、字串陣列）；來源只經由目的端才到得了；500 次交替指派不增長；版本守衛（AIN 版本設成 13 時照修改前，釘住的是較舊版本現有的行為，不代表那是對的）；一案只印出拆舊頁期間丟掉的那次釋放。位元碼層：跑遊戲自己的技能增減益設定函式與狀態演出的影格建構函式；有快照時再跑遊戲自己在戰鬥中用道具的那段腳本（補 HP、補 MP、補 VP、腳本標成復活的道具；戰場由腳本自己建、沒有敵人，道具照腳本算出的效果從清單裡找、探針不寫道具名），加上模擬技能寫法與地圖上用道具的兩個對照、同一個單位連用 50 次（每用一次的增長上限是修改前用這一份快照量的，換快照要重量）。期望照原版的靜態讀法寫的是共用並多加一份參照；檔頭標明哪些是移植版自己的做法（整頁複製留著、不是活的頁面格照修改前交給 `vm_copy`、元素是 option 的陣列只收記著版面的頁）。超出堆積範圍的 handle 只當數字比較，不拿來索引堆積。
+
+修前（引擎檔照父提交 `e80d2d3`、探針是提交那一版只差兩處註解之前的來源，sanitizer 版）：有快照 29 案中 22 案、沒有快照 22 案中 17 案失敗，兩種編碼逐案相同；其餘 6 案是修前就對的護欄（兩個對照案沒有任何突變抓得到）、1 案只印不判。修後：兩種編碼、有沒有快照都全過。補上兩處註解之後重建探針，四次（兩種編碼 × 有設／沒設 `XS4_SHARE_IMAGE`）的輸出和補註解之前逐位元組相同。預設與 GBK 兩組完整套件各 161 模式通過、探針主行程 sanitizer 0（設了 `XS4_SHARE_IMAGE`；跑法同上一組，和 `verify-step.sh` 不同，這個跑法下 `resume-unreadable` 的兩個限制案判失敗（2/71），結果檢查確認只有這兩案）；跑的是補註解之前的建置（引擎檔和提交相同，見[逐案表](../research/struct-assign-share/before-after.tsv)與[研究](../research/struct-assign-share/README.md)）。提交後：從程式提交乾淨簽出、用全新的建置樹建的探針重跑兩組完整套件（明確給了 `XS4_SHARE_IMAGE` 與 `XS4_SAS_IMAGE`），各 161 模式通過、sanitizer 0、和提交前逐模式相同（`resume-unreadable` 仍只有那兩個限制案判失敗）；`struct-assign-share` 與 `struct-assign-string` 各四次（兩種編碼 × 有設／沒設快照變數）29／29、22／22 與 34／34、33／33，輸出和提交前逐位元組相同。
+
+沒有涵蓋：三處沒有案例保護——把 delegate 也當成共用的突變只影響 `option<delegate>` 成員（這款遊戲的 AIN 裡 39 個、整體指派走不到）與 `array<option<delegate>>` 成員（0 個）、存活檢查對堆積範圍外的數字那一段（範圍外讀到的是清成 0 的保留記憶體，觀察不到差別）、型別過濾裡 interface 的 wrap 那一項（這款遊戲沒有這種成員、探針也沒有造）；版面檢查裡「少於兩格」的子條件現在不可能成立；復活道具只在這個模式裡驗、實機沒有測；逐成員就地指派與其他和原版仍不同的各項（另案，已記入佇列，先後未定）。
+
 ## struct 整體指派時 option／wrap 的字串內容（2026-11-29）
 
 新增 `probe/struct_assign_string_fixture.inc` 的 `struct-assign-string`（34 案；沒有設 `XS4_SAS_IMAGE` 時 33 案），全套由 159 增為 160 模式（程式 `15da6eb`）。既有探針的期望沒有改。每案在自己的子行程裡跑；用到的 struct 與函式照名字在載入的 AIN 裡找（找不到時是環境失敗），遊戲狀態物件裡的那個成員也照名字找、要求恰好一個而且型別相符；存檔與快照寫到每案自己的暫存資料夾，案結束時刪掉。`XS4_SAS_IMAGE` 指向一份引擎快照（rsm）時，最後一案把它複製進那一案的資料夾再讀；沒有設時這一案不列入案例表，模式的第一行寫明，最後一行只算跑了的案（做法同 `activity-image` 只在設了變數時才跑的那一案）。這一組用的是實際出事那一趟留下的快照的複本，不在倉庫裡。
@@ -13,6 +23,8 @@
 修前（引擎檔照父提交 `8188c70`、這個提交的探針，sanitizer 版）：34 案兩種編碼都是 19 案失敗、逐案相同；其餘 15 案是修前就對的護欄（其中兩案沒有任何突變抓得到，一案只被改 `src/heap.c` 既有程式的突變抓到）。修後：34 案兩種編碼全過；沒有設 `XS4_SAS_IMAGE` 時 33 案兩種編碼全過。預設與 GBK 兩組完整套件各 160 模式通過、探針主行程 sanitizer 0，但跑法和 `verify-step.sh` 不同（sanitizer 不符號化）：這個跑法下 `resume-unreadable` 的兩個限制案在子行程裡有解析器的 sanitizer 報告、被判成失敗（2/71），結果檢查確認只有這兩案；跑的是最後兩次修改（一處註解、探針加案）之前的建置，之後的目的檔只差除錯行號表裡的來源檔雜湊（見[逐案表](../research/struct-assign-string/before-after.tsv)）。提交後從程式提交乾淨簽出、用全新的建置樹重建（最佳化執行檔 `a2fe5feb`，和最後一次凍結時建的那一支程式碼與資料區段逐位元相同），照同樣的跑法重跑兩組完整套件：預設與 GBK 各 160 模式通過、探針主行程 sanitizer 0，`resume-unreadable` 仍是那兩個限制案判失敗（2/71）、結果檢查確認只有這兩案；和提交前那兩組逐模式比，只差這個模式最後一行的案數（31 → 34）。這個模式另跑四次（兩種編碼 × 有設／沒設 `XS4_SAS_IMAGE`）：34／34 與 33／33，輸出和提交前相同。
 
 沒有涵蓋：拿掉 `copy_page` 裡「內容 handle 是活的」檢查在現有輸入上結果相同（探針的堆積在範圍外讀起來是 0；參照數已是 0 或 −1、內容還沒清掉的格沒有案例），這個檢查沒有案例保護；`option<wrap<struct>>`、`option<delegate>`、`wrap<iface_wrap>`；這個 AIN 沒有 `option<wrap<string>>` 成員（那一案印出沒有驗）；json 快照；空陣列被整份複製的情形；逐成員就地指派（另案，已記入佇列，先後未定）。實機見[研究](../research/struct-assign-string/README.md)。
+
+（2026-11-29 註：下一個程式提交 `6209fc3` 把這個模式裡預期 `wrap<struct>` 與 interface「照舊深複製」的兩案，改成預期共用並多加一份參照（照原版）；案數不變。引擎檔照 `15da6eb` 時這兩案失敗、其他案不變。見上一節與[那一組的研究](../research/struct-assign-share/README.md)；這一節的原文不改。）
 
 ## 引擎快照讀不回時（2026-11-22，R1c 提交一）
 
@@ -132,7 +144,7 @@ G1c 擴充既有 sound-groups（21 案）與 sound-rewind（10 案），不新�
 export XS4_GAME=/path/to/game-workcopy XS4_MASTER_GAME=/path/to/original
 H=docs/checkpoints/2026-09-28/harness
 bash $H/setup.sh                        # 第一次：meson 建兩棵樹（optimized 給 GUI、ASan 給探針）並連結探針
-bash $H/verify-step.sh <tag>            # 重建並跑全部 160 個模式；最後一行 VERDICT PASS/FAIL，exit code 同義
+bash $H/verify-step.sh <tag>            # 重建並跑全部 161 個模式；最後一行 VERDICT PASS/FAIL，exit code 同義
 # 注意：新機器、乾淨的 clone、清過快取或系統更新之後，無視窗的 GL 探針可能因為還沒有 Metal pipeline 快取而報 ENVIRONMENT FAILURE（rc 2）。先用有視窗的引擎跑一次（例如 gui-run.sh）建立快取，再跑 verify。（2026-11-09 補記（U2，程式 `6e4e673`）：這台 Mac 實測，只經 fork、沒有 exec 的子行程也編不出快取裡沒有的著色器，畫不出來；`mosaic-effect` 因此用 posix_spawn 另起輔助模式畫圖。）
 bash $H/before-check.sh <rev> <mode>..  # 用 <rev> 的 src/include 跑指定模式（證明修正前會失敗），結束自動還原
 bash $H/gui-run.sh <name> [秒數]         # 無人值守 GUI：新遊戲、按住 Return、每 1.2 秒點畫面中央、每 2 秒存 framebuffer PNG
@@ -547,4 +559,5 @@ RUN_HOLD_KEYS=13,17 RUN_AUTO_CLICK= RUN_SHOTS=0,500,100 \
 - `probe/sound_fade_interrupt_fixture.inc`：`sound-fade-interrupt`（13 案）（2026-11-22），v14 GBK 的停止型淡出被打斷、照牆鐘的淡變、讀取函式只在有牆鐘淡變時拿鎖；見上面〈聲音停止型淡出被打斷〉。
 - `probe/resume_unreadable_fixture.inc`：`resume-unreadable`（71 案）（2026-11-22，R1c 提交一），快照寫不了、從 C 進入的框不在最底下、以及讀不回時的處理；要放在 `resume_image_fixture.inc`、`resume_frames_fixture.inc`、`resume_c_entry_fixture.inc` 之後；見上面〈引擎快照讀不回時〉。
 - `probe/struct_assign_string_fixture.inc`：`struct-assign-string`（34 案；沒有設 `XS4_SAS_IMAGE` 時 33 案）（2026-11-29），v14 整體指派 struct 時 option／wrap 成員的字串內容、`vm_copy` 遇到字串格的安全網、帶壞格的快照讀回；用到 `save_persist`、`resume_image` 兩個 fixture 的輔助函式（`resume_image_fixture.inc` 要在它之前；目前放在 `resume_unreadable_fixture.inc` 之後）；見上面〈struct 整體指派時 option／wrap 的字串內容〉。
+- `probe/struct_assign_share_fixture.inc`：`struct-assign-share`（29 案；沒有設 `XS4_SHARE_IMAGE` 時 22 案）（2026-11-29），v14 整體指派 struct 時 wrap、interface 與它們的 option 成員、元素是 wrap（內層不是字串）或 interface、或是這幾種與 interface 的 wrap 的 option 的陣列成員共用物件，`heap_struct_assign` 先複製再拆舊頁，戰鬥中用回復道具的位元碼案；用到 `struct_assign_string` 的輔助函式與 `resume_image`、`save_persist`、`base_ui`、`first_overload` 幾個 fixture（目前放在 `struct_assign_string_fixture.inc` 之後）；見上面〈struct 整體指派時 wrap 與 interface 成員的共用〉。
 - 這一組改的既有模式：`numeral`（10 → 12 案）新增「字型、連結 CG、CG 三種數字部件的表示タイプ、字型、ＣＧ名與寬度、全角、ゼロパディング 存了之後被改，讀回回到存的值，字型數字讀回後照讀回的字型重畫，之後設的數字也用那個字型；沒有數字部件的存出沒有段」與「沒有數字段的存出（較早的建置）照舊讀」兩案，原本的第十案改成存過的字型數字讀回後帶回字型（以前預期讀回成未定型）；修前（第一回合的引擎碼）新的與改的三案都失敗。`controller-id`、`parts-transform`：控制器編號段之前允許一個六個字的空活動段（舊寫出端沒有、新寫出端有；格式不對時失敗），改寫成第 7 版的輔助函式一併去掉它。`parts-sound-name`：段的順序檢查加上唯一編號段，並允許控制器編號段之前的空活動段。四個模式的案數以外不變。
