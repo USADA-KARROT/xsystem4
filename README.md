@@ -1,27 +1,128 @@
-xsystem4
-========
+**繁體中文** · [日本語](README.ja.md) · [English](README.en.md)
 
-> **最新狀態（2026-11-29）：戰鬥中對同伴用回復道具、道具被扣而數值不加的修正已推送。修後的實機都是自動試玩（測試程式看截圖操作，不是使用者），用的是組合建置（引擎檔加一個測試用的執行中輸入開關，不是提交物）：較早一版的引擎檔 10 例、最後一版的引擎檔 6 例，數值都有加；用過之後的換日自動存檔、手動存檔與隔天的自動存檔都寫得出來，另開一趟讀回和存檔當下相同。復活道具手上與商店都沒有，實機沒有測，只在探針裡驗。九條路線與片頭三趟用最後一版引擎檔的遊戲執行檔（沒有開關，提交之前）照既有判準通過。提交後關卡（程式提交上的全新建置）沒有不通過的項目：兩組各 161 模式、新模式與上一組的模式各四次、九條路線、片頭三趟都照預期，和提交前的結果沒有矛盾、判準沒有放寬；片頭三趟的組平均是歷次最大、仍在界線內；這一關沒有實機（正式建置沒有那個開關）。推送前覆核判程式提交可以推送（擋推送 0、建議修 0、只記錄 3）。**自動試玩時發現：戰鬥中對同伴用補 HP 的道具，道具數量有扣、HP 不加（之後也看到補 MP、補 VP 的道具一樣）；補血技能與地圖上用道具正常。原因是 AIN v14 的 struct 整體指派（`SR_ASSIGN` → `heap_struct_assign` → `copy_page`）把宣告為 wrap 或 interface 的成員所指的物件深複製成新物件；戰鬥腳本用一次整體指派把道具的效果寫進目標的結果 struct，它的第一個成員是 `wrap<struct>`、指要被補的單位，複製之後效果加到單位的複本上；這條路從 v14 支援第一次提交就存在。原版（這個移植跑的那一版的執行檔，靜態反組譯，從未執行）的 `SR_ASSIGN`（`0x66f650`）逐成員就地指派，wrap 與 interface 共用並多加一份參照（`0x656f7c`）。本組改引擎 2 個檔（`src/page.c`、`src/heap.c`），只在 AIN 14 起生效：wrap、interface、interface 的 wrap 與它們的 option 成員，以及元素是 wrap（內層不是字串）或 interface、或是這幾種與 interface 的 wrap 的 option 的陣列成員，在整頁複製時改成共用並多一份參照；`heap_struct_assign` 先做新頁再拆目的端的舊頁。struct 整體指派仍是整頁複製、不是逐成員就地指派（另案，已記入佇列，先後未定）。上一組探針裡預期 `wrap<struct>` 與 interface「照舊深複製」的兩案改成預期共用。程式 `6209fc3`（父提交 `e80d2d3`，模式 160 → 161）：新模式 `struct-assign-share` 29 案（沒有設 `XS4_SHARE_IMAGE` 時 22 案；公開的 `verify-step.sh` 不帶這個變數，根因的那幾案不在那 22 案裡），父提交的引擎檔上 22 案失敗（沒有快照時 17 案）、修後全過；突變 24 列 23 列符合事先存檔的預測，三處沒有案例保護；兩組各 161 模式通過（探針補兩處註解之前的建置，引擎檔相同）。預期值有原版規則可依的照原版寫，其餘是移植版自己的選擇或「和修改前相同」，沒有任何案在原版上跑過。上一組文件的更正：打完第 73 天那個地城之後的三種存檔與讀回，之後已由自動試玩實機驗到，用的是上一組提交的引擎檔加測試用開關的組合建置（不是這一組的修正，也不是提交後的正式建置）；`wrap<struct>` 與 interface 現在是共用。詳見[交接](docs/checkpoints/2026-09-28/HANDOFF.md)。
-> **給玩家**：戰鬥中對同伴用的回復道具（補 HP、補 MP、補 VP），以前道具會被扣掉、數值卻沒有加，現在會加上去；在戰鬥中用過之後的存檔與讀回也試過一次、正常。復活道具還沒有在實際遊玩中測過（手上和商店都沒有），只在程式層的測試裡確認會讓倒下的同伴回來。之前在戰鬥中白白用掉的道具不會回來。如果戰鬥中用了回復道具、數值還是沒有變，或之後存檔、讀檔有問題，請回報用的是哪一類道具（補 HP、MP、VP 或復活）、用在第幾位同伴身上、用之前和之後的數值。詳見[研究](docs/checkpoints/2026-09-28/research/struct-assign-share/README.md)與[審查](docs/checkpoints/2026-09-28/research/struct-assign-share/review.md)。
-> [最新進度](docs/checkpoints/2026-09-28/STATUS.md) · [9/26 交接與下一步](docs/checkpoints/2026-09-26/STATUS.md) · [重建／重跑](docs/checkpoints/2026-09-26/REPRODUCE.md) · [完整研究報告](docs/checkpoints/2026-09-26/outputs/xsystem4-原版逆向與原生路線研究-2026-09-20.md) · [API對照地圖](docs/checkpoints/2026-09-26/outputs/原生研究-API地圖-2026-09-20.html)
+# xsystem4：多娜多娜 macOS 移植分支
 
-xsystem4 is an implementation of AliceSoft's System 4 game engine for unix-like
-operating systems.
+這是 [xsystem4](https://github.com/nunuhara/xsystem4) 的一個分支。xsystem4 是 AliceSoft「System 4」遊戲引擎的開源實作，原作者是 nunuhara。
 
-Compatiblity
-------------
+這個分支的目標只有一個：讓《多娜多娜》繁體中文版（日文原名《ドーナドーナ いっしょにわるいことをしよう》）在 Apple Silicon 的 macOS 上原生執行，從頭玩到破關。
 
-See the [game compatibility table](game_compatibility.md) for a list of games
-that can be played on xsystem4.
+這個儲存庫只有引擎的原始碼，不含任何遊戲資料；要玩需要自備正版遊戲。
 
-Building
---------
+目前沒有提供現成的執行檔，要自己從原始碼建置（見〈建置〉；macOS 的步驟沒有在一台乾淨的 Mac 上從頭驗過）。能玩到哪裡見下表。
 
-First install the dependencies (corresponding Debian package in parentheses):
+## 現在到哪裡
 
-* chibi-scheme [optional, for debugger]
+2026-11-29 更新。
+
+| 項目 | 狀態 |
+|---|---|
+| 主線試玩 | 遊戲內第 89 天（說明見表下） |
+| 自動測試 | 161 個測試模式，兩種字串編碼設定各跑一次；9 條固定的自動遊玩路線；片頭影片的影音同步量測 3 次 |
+| 最近修好 | 戰鬥中對同伴用回復道具：以前道具被扣、數值卻沒有加，現在會加上去（2026-11-29） |
+| 驗過的平台 | 只有 Apple Silicon 的 macOS |
+
+主線試玩：到第 73 天是人玩的；之後由自動試玩（測試程式看畫面操作，不是真人）從第 73 天的存檔複本接著玩，目前到第 89 天。自動試玩用的是加了測試用輸入開關的建置（那個開關還沒有進這個分支），而且是在最近的回復道具修正之前跑的。到第 89 天為止沒有遇到卡住進度的問題（這是目前的觀察，不是保證）。
+
+每一次修正的完整經過、數字與證據不放在首頁，請看[最新進度（STATUS）](docs/checkpoints/2026-09-28/STATUS.md)與[交接（HANDOFF）](docs/checkpoints/2026-09-28/HANDOFF.md)。
+
+## 最近的修正
+
+用玩家看得到的話說。日期是程式提交的日期。每一項最後的「驗證」說明是怎麼確認的：「實機（自動試玩）」是自動試玩在遊戲裡實際用到；「實機（自動測試）」是固定的自動操作，或故意製造出問題的情境；「只有程式層的測試」是沒有在遊戲畫面上確認；「喇叭沒有人聽過」是只量到聲音引擎收到並播放，沒有人實際聽。
+
+- **2026-11-29**　戰鬥中對同伴用回復道具（補 HP、MP、VP）：以前道具被扣、數值卻沒有加；現在會加上去。驗證：實機（自動試玩）；復活道具只有程式層的測試。（[研究](docs/checkpoints/2026-09-28/research/struct-assign-share/README.md)）
+- **2026-11-29**　遊戲內第 73 天進某個劇情地城：以前沒有背景音樂、之後存不了檔；現在遊戲會要求播放正確的曲子，打完那個地城之後也存得了檔。驗證：實機（自動試玩）；喇叭沒有人聽過。（[研究](docs/checkpoints/2026-09-28/research/struct-assign-string/README.md)）
+- **2026-11-22**　重試或回想用的資料讀不回來時：以前會黑畫面卡住或沒說一聲就關掉；現在大多數情形會跳出訊息框說明後關閉（少數壞得更嚴重的檔仍可能直接關掉）。驗證：實機（自動測試）。（[研究](docs/checkpoints/2026-09-28/research/resume-unreadable/README.md)）
+- **2026-11-22**　背景音樂或音效的淡出還沒結束就被打斷時：以前的處理和原版不同；現在照原版處理。驗證：實機（自動測試）；喇叭沒有人聽過。（[研究](docs/checkpoints/2026-09-28/research/sound-fade-interrupt/README.md)）
+- **2026-11-22**　戰鬥全滅後的兩種重試，以及鑑賞模式的回想重播：以前讀回之後畫面和劇情對不上、沒辦法接著玩；現在讀回之後可以接著玩。驗證：實機（自動測試）。（[研究](docs/checkpoints/2026-09-28/research/resume-scene-state/README.md)）
+- **2026-11-16**　戰鬥全滅後選重試：以前遊戲會直接關掉；現在不會。驗證：實機（自動測試）。（[研究](docs/checkpoints/2026-09-28/research/resume-image/README.md)）
+- **2026-11-15**　以前玩得越久，在地圖上走動、進出戰鬥時的停頓越長；現在停頓不再跟著變長。驗證：實機（自動測試，連續三場戰鬥）。（[研究](docs/checkpoints/2026-09-28/research/wrap-local-init/README.md)）
+- **2026-11-15**　讀存檔後的下一場戰鬥：以前擊倒結算畫面可能點不掉（看存檔內容）；現在點得掉。驗證：實機（自動測試）。（[研究](docs/checkpoints/2026-09-28/research/array-enum-member/README.md)）
+- **2026-11-13**　同型的敵人第二隻以後被擊倒時：以前擊倒演出被略過、圖像停在原地；現在照原版演出。驗證：實機（自動測試）。（[研究](docs/checkpoints/2026-09-28/research/array-struct-copy/README.md)）
+- **2026-11-10**　部分元件拖曳時：以前不跟著游標走；現在會跟著走。驗證：只有程式層的測試（例如戰鬥行動面板的拖曳範圍，遊戲畫面上沒有驗）。（[研究](docs/checkpoints/2026-09-28/research/drag-flag/README.md)）
+
+更早的修正見 [STATUS](docs/checkpoints/2026-09-28/STATUS.md) 與 [HANDOFF](docs/checkpoints/2026-09-28/HANDOFF.md)。
+
+## 已知問題
+
+主要的幾項（完整的見 HANDOFF）：
+
+- **戰鬥中的復活道具**：實際遊玩中還沒有測過，只在程式層的測試裡確認會讓倒下的同伴回來。
+- 修正之前在戰鬥中白白用掉的道具不會回來。
+- 遊戲腳本回報的錯誤（例如存檔失敗時）目前畫面上不會出現提示；原版是對話框，已排進待辦。
+- 重試或回想之後，劇情回顧的附帶資料讀不回來（紀錄裡會有一筆錯誤）；對玩家有什麼影響還沒有量過。
+- 設定頁裡的幾項視窗設定（全螢幕比例、放大方式、失焦時最小化、視窗初始位置與大小）還沒有照原版生效，已排進待辦。
+- 清單不能按住拖曳捲動，只能用滾輪或捲軸。
+- 聲音：最近修的「進特定地城後沒有背景音樂」，程式量到曲子有被要求播放，喇叭實際有沒有出聲還沒有人聽過。較早的聲音修正，維護者 2026-11-23 自己試玩約 1 小時 40 分後回報聲音沒有突兀之處，但沒有針對個別修正逐項聽。
+- 只在 Apple Silicon 的 macOS 上驗過。這個分支的修改大多只在新版引擎格式（AIN v14）上生效，其他遊戲與其他平台沒有驗。
+
+## 我們怎麼做事
+
+這個分支近來的修正都照同一套步驟（上面〈最近的修正〉列的十組都走過；第 1 步每一組查原版的方法不完全一樣，見各研究頁）：
+
+1. **先查原版怎麼做**：主要用靜態分析讀原版的執行檔（反組譯）；查得到原版規則的照原版改，查不到的照實寫成移植版自己的做法，不憑感覺改。
+2. **先寫一個會失敗的測試**：在修改前的程式上證明問題真的存在。
+3. **修**，然後把整套自動測試、自動遊玩路線與片頭的影音量測全部重跑。
+4. **確認測試真的有效**：故意把修正改壞幾處，看測試抓不抓得到；抓不到的地方照實寫下來。
+5. **獨立審查**：另外由沒有參與修改的審查者看程式與證據；每一條意見都要有處置（修、列為另案或照實記下）才提交；提交之後、推送之前再由另一位覆核一次。
+6. **沒驗到的事照實寫出來**：重要的說法都標明是讀程式、反組譯、量測還是推論；已驗和沒驗分開寫，不把沒驗到的寫成已驗。
+
+公開文件只寫行為規則、函式名稱與必要的位址，不放遊戲的圖片、對白、腳本字串或原版的程式內容。
+
+## 給玩家
+
+- 需要**自備正版遊戲**（繁體中文版）。這個儲存庫不含、也不提供任何遊戲資料。
+- 目前只在 **Apple Silicon 的 macOS** 上驗過。
+- 要自己從原始碼建置（見下面〈建置〉），然後把遊戲資料夾的路徑交給程式：
+
+      build/src/xsystem4 /path/to/game_directory
+
+- 字串編碼會自動判斷；需要時可以用 `--encoding gbk` 或 `--encoding sjis` 指定。
+- 重要的進度請多存幾格。
+- 目前沒有公開的問題回報管道（這個儲存庫沒有開 Issues）。不論在哪裡討論，請不要貼遊戲的截圖、對白或存檔。
+
+## 給開發者
+
+詳細的技術文件只有繁體中文。
+
+- [最新進度（STATUS）](docs/checkpoints/2026-09-28/STATUS.md)：每一組修正的根因、修法與驗證數字。
+- [交接（HANDOFF）](docs/checkpoints/2026-09-28/HANDOFF.md)：接手須知、目前的待辦順序。
+- [驗證環境（harness）](docs/checkpoints/2026-09-28/harness/README.md)：測試怎麼跑、每個測試模式在驗什麼。
+- [研究頁](docs/checkpoints/2026-09-28/research/)：每一組修正的原版行為、修前修後與審查。
+- 較早的資料：[9/26 交接與下一步](docs/checkpoints/2026-09-26/STATUS.md) · [重建／重跑](docs/checkpoints/2026-09-26/REPRODUCE.md) · [完整研究報告](docs/checkpoints/2026-09-26/outputs/xsystem4-原版逆向與原生路線研究-2026-09-20.md) · [API 對照地圖](docs/checkpoints/2026-09-26/outputs/原生研究-API地圖-2026-09-20.html)
+- 上游的[遊戲相容性表](game_compatibility.md)（英文）。
+
+重跑自動測試（需要自己合法取得的遊戲**工作副本**，不要指向原始安裝目錄）：
+
+    export XS4_GAME=/path/to/game-workcopy XS4_MASTER_GAME=/path/to/original
+    H=docs/checkpoints/2026-09-28/harness
+    bash $H/setup.sh               # 第一次：建兩棵建置樹
+    bash $H/verify-step.sh <tag>   # 重建並跑全部 161 個模式；最後一行是 VERDICT PASS/FAIL
+
+第一次在新機器上跑之前，請先看 [harness 說明](docs/checkpoints/2026-09-28/harness/README.md)的注意事項（例如新機器第一次跑，可能因為還沒有著色器快取而報環境失敗）。有幾個測試案例要一份不能公開的引擎快照，照上面的方式重跑時不會執行；詳見同一份說明。
+
+## 建置
+
+### macOS（這個分支的驗證環境）
+
+這個分支在 Apple Silicon 的 macOS、Command Line Tools 的 clang 上驗證。需要的 Homebrew 套件：
+
+    brew install meson ninja pkg-config libffi sdl2 freetype libpng jpeg-turbo webp cglm libsndfile ffmpeg glew bison flex
+
+我們實際用的建置設定在 [harness/setup.sh](docs/checkpoints/2026-09-28/harness/setup.sh)（設定 Homebrew 的路徑等）。macOS 的步驟和下面上游的通用步驟，都沒有在一台乾淨的 Mac 上從頭驗過。
+
+### 上游的建置說明
+
+以下到〈上游的執行說明〉為止，翻譯自上游 xsystem4 的 README，指令照原文；標題層級配合這一頁調整過，開頭兩段改成引用格式；括號裡的「這個分支沒有在 Windows 上驗過」是本分支加的。英文原文見 [README.en.md](README.en.md)。
+
+> xsystem4 是 AliceSoft 的 System 4 遊戲引擎在類 Unix 作業系統上的實作。
+>
+> **相容性：** 可以用 xsystem4 玩的遊戲列在[遊戲相容性表](game_compatibility.md)。
+
+先安裝相依套件（括號內是對應的 Debian 套件）：
+
+* chibi-scheme [選用，除錯器用]
 * bison (bison)
-* cglm (libcglm-dev) [optional, fetched by meson if not available]
+* cglm (libcglm-dev) [選用，沒有時 meson 會自動抓]
 * flex (flex)
 * freetype (libfreetype-dev)
 * glew (libglew-dev)
@@ -34,28 +135,30 @@ First install the dependencies (corresponding Debian package in parentheses):
 * SDL2 (libsdl2-dev)
 * zlib (zlib1g-dev)
 
-Then fetch the git submodules,
+接著取得 git 子模組：
 
     git submodule init
     git submodule update
 
-(Alternatively, pass `--recurse-submodules` when cloning this repository)
+（也可以在 clone 時加上 `--recurse-submodules`。）
 
-Then build the xsystem4 executable with meson,
+然後用 meson 建置 xsystem4 執行檔：
 
     mkdir build
     meson build
     ninja -C build
-    
-Finally install it to your system (optional),
+
+最後安裝到系統（選用）：
 
     ninja -C build install
 
-### Windows
+#### Windows
 
-xsystem4 can be built on Windows using MSYS2.
+（這個分支沒有在 Windows 上驗過。）
 
-First install MSYS2, and then open the MINGW64 shell and run the following command,
+xsystem4 可以用 MSYS2 在 Windows 上建置。
+
+先安裝 MSYS2，開啟 MINGW64 shell，執行下面的指令：
 
     pacman -S make flex bison \
         mingw-w64-x86_64-gcc \
@@ -70,7 +173,7 @@ First install MSYS2, and then open the MINGW64 shell and run the following comma
         mingw-w64-x86_64-nasm \
         mingw-w64-x86_64-diffutils
 
-To build with FFmpeg support, you must compile FFmpeg as a static library:
+要支援 FFmpeg，必須把 FFmpeg 編譯成靜態函式庫：
 
     git clone https://github.com/FFmpeg/FFmpeg.git
     cd FFmpeg
@@ -104,34 +207,29 @@ To build with FFmpeg support, you must compile FFmpeg as a static library:
     cd ..
     export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH"
 
-Then build the xsystem4 executable with meson,
+然後用 meson 建置 xsystem4 執行檔：
 
     mkdir build
     meson build
     ninja -C build
 
-To create a portable executable, it is neccessary to copy some DLLs into the same directory as xsystem4.exe.
-You can determine the required DLLs with the following command,
+要做成可攜的執行檔，必須把一些 DLL 複製到 xsystem4.exe 所在的資料夾。需要哪些 DLL 可以用下面的指令查：
 
     ldd build/src/xsystem4.exe | grep mingw64
 
-The `fonts` and `shaders` directories must also be shipped together with xsystem4.exe.
+`fonts` 與 `shaders` 兩個資料夾也必須和 xsystem4.exe 放在一起。
 
-Installing
-----------
+### 上游的安裝說明
 
-If building from source, run:
+從原始碼建置時，執行：
 
     ninja -C build install
 
-to install xsystem4 on your system.
+就會把 xsystem4 安裝到系統上。
 
-### Windows
+#### Windows
 
-The recommended way to install on Windows is to copy the xsystem4 directory
-into the game directory. E.g. if Sengoku Rance is installed at
-`C:\Games\AliceSoft\Sengoku Rance`, then your filesystem should look something
-like this:
+在 Windows 上，建議的安裝方式是把 xsystem4 資料夾複製到遊戲資料夾裡。例如戰國蘭斯裝在 `C:\Games\AliceSoft\Sengoku Rance`，檔案結構大致會像這樣：
 
     C:\
         Games\
@@ -143,20 +241,27 @@ like this:
                         ...
                     ...
 
-Running
--------
+### 上游的執行說明
 
-You can run a game by passing the path to its game directory to the xsystem4
-executable,
+把遊戲資料夾的路徑交給 xsystem4 執行檔，就能執行遊戲：
 
     build/src/xsystem4 /path/to/game_directory
 
-Alternatively, run xsystem4 from within the game directory,
+也可以在遊戲資料夾裡執行 xsystem4：
 
     cd /path/to/game_directory
     xsystem4
 
-### Windows
+#### Windows
 
-If you've installed xsystem4 into the game directory as described above, simply
-double-click `xsystem4.exe` to run the game.
+如果照上面的方式把 xsystem4 裝進了遊戲資料夾，直接雙擊 `xsystem4.exe` 就能執行遊戲。
+
+## 和上游的關係與致謝
+
+- 這個分支建立在 nunuhara 的 [xsystem4](https://github.com/nunuhara/xsystem4) 之上，引擎的絕大部分是上游作者與貢獻者的成果，在此致謝。
+- 這個分支由維護者指示方向，與多個 AI 助理協作開發。它是獨立的分支，不向上游提交修改；這裡的說法不代表上游、遊戲開發商或發行商的立場。
+- 遊戲與相關商標屬於各自的權利人。
+
+## 授權
+
+和上游相同，以 GNU General Public License 第 2 版（或任何更新的版本）授權，全文見 [COPYING](COPYING)。個別第三方檔案依各自檔頭的授權。
