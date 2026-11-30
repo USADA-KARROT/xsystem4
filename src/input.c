@@ -2523,6 +2523,7 @@ void handle_window_events(void)
 	for (int i = 0; i < n; i++) {
 		handle_window_event(&events[i]);
 	}
+	gfx_flush_window_events();
 }
 
 void handle_events(void)
@@ -2722,6 +2723,7 @@ void handle_events(void)
 			break;
 		}
 	}
+	gfx_flush_window_events();
 	if (dbg_dap)
 		dbg_dap_handle_messages();
 	if (mouse_cursor_v14())

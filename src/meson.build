@@ -241,6 +241,9 @@ static_link_args = []
 if host_machine.system() == 'windows'
     static_link_args = ['-static', '-lstdc++']
 elif host_machine.system() == 'darwin'
+    add_languages('objc')
+    xsystem4 += ['video_macos.m']
+    xsystem4_deps += dependency('appleframeworks', modules : ['AppKit', 'CoreGraphics'])
     static_link_args = ['-Wl,-stack_size,0x20000000', '-liconv']
 endif
 
@@ -252,6 +255,7 @@ endif
 executable('xsystem4', xsystem4,
            dependencies : xsystem4_deps,
            c_args : ['-Wno-unused-parameter'],
+           objc_args : ['-fobjc-arc'],
            link_args : static_link_args,
            include_directories : incdir,
            win_subsystem : winsys,

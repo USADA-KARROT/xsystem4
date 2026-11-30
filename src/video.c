@@ -22,17 +22,21 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <math.h>
 
 #include "system4.h"
+#include "system4/ain.h"
 #include "system4/cg.h"
 #include "system4/file.h"
 #include "system4/utfsjis.h"
 
 #include "gfx/gfx.h"
 #include "gfx/private.h"
+#include "gfx/host.h"
 #include "icon.h"
 #include "input.h"
 #include "xsystem4.h"
+#include "vm.h"
 
 struct sdl_private sdl;
 
@@ -65,6 +69,9 @@ static mat4 world_view_transform = MAT4(
 	0, 0, 0,  1);
 
 static struct shader default_shader;
+static struct shader present_shader;
+static GLint present_scaling_uniform;
+static GLint standard_opaque_uniform;
 
 static GLuint main_surface_fb;
 static struct texture main_surface;
@@ -74,6 +81,19 @@ static SDL_Color clear_color = { 0, 0, 0, 255 };
 static float frame_rate;
 static bool wait_vsync = false;
 static bool vsync_active = false;
+
+/* Stored settings and per-frame presentation choices are separate. */
+static bool window_aspect = true;
+static int window_scaling = 1;
+static bool window_reset_pending;
+static bool window_reset_wait_restore;
+static bool fullscreen_moved_window;
+static int fullscreen_window_x, fullscreen_window_y;
+
+static bool window_settings_active(void)
+{
+	return ain && ain->version == 14;
+}
 
 static GLchar *read_shader_file(const char *path)
 {
@@ -136,9 +156,116 @@ void gfx_load_shader(struct shader *dst, const char *vertex_shader_path, const c
 	dst->prepare = NULL;
 }
 
+/* Reading and building are each reported once: the build steps (creating
+ * the shader, compiling, finding the vertex shader, creating the program,
+ * linking) share one flag, so only the first build failure is printed. The
+ * setup is still retried on every frame, so that a later frame can recover. */
+static bool present_shader_warned_read, present_shader_warned_build;
+
+static void present_shader_build_failed(const char *what, GLuint shader, GLuint program)
+{
+	if (present_shader_warned_build)
+		return;
+	present_shader_warned_build = true;
+	GLchar log[512] = "";
+	if (shader)
+		glGetShaderInfoLog(shader, sizeof log, NULL, log);
+	else if (program)
+		glGetProgramInfoLog(program, sizeof log, NULL, log);
+	WARNING("shaders/present.f.glsl: %s failed; using the standard presentation%s%s",
+		what, log[0] ? ": " : "", log);
+}
+
+/* Presentation is optional: a failed resource setup selects the standard
+ * path for this frame only, without rewriting the user's stored setting. */
+static bool prepare_present_shader(void)
+{
+	if (present_shader.program)
+		return true;
+	GLchar *fragment_source = SDL_LoadFile("shaders/present.f.glsl", NULL);
+	if (!fragment_source)
+		fragment_source = SDL_LoadFile(XSYS4_DATA_DIR "/shaders/present.f.glsl", NULL);
+	if (!fragment_source) {
+		if (!present_shader_warned_read) {
+			present_shader_warned_read = true;
+			WARNING("Cannot read shaders/present.f.glsl; using the standard presentation");
+		}
+		return false;
+	}
+	const GLchar *source[] = { glsl_preamble, fragment_source };
+	GLuint fragment = glCreateShader(GL_FRAGMENT_SHADER);
+	if (!fragment) {
+		SDL_free(fragment_source);
+		present_shader_build_failed("creating the shader", 0, 0);
+		return false;
+	}
+	glShaderSource(fragment, 2, source, NULL);
+	glCompileShader(fragment);
+	SDL_free(fragment_source);
+	GLint compiled = GL_FALSE;
+	glGetShaderiv(fragment, GL_COMPILE_STATUS, &compiled);
+	if (!compiled) {
+		present_shader_build_failed("compiling", fragment, 0);
+		glDeleteShader(fragment);
+		return false;
+	}
+	GLuint attached[2], vertex = 0;
+	GLsizei count = 0;
+	glGetAttachedShaders(default_shader.program, 2, &count, attached);
+	for (GLsizei i = 0; i < count; i++) {
+		GLint type;
+		glGetShaderiv(attached[i], GL_SHADER_TYPE, &type);
+		if (type == GL_VERTEX_SHADER)
+			vertex = attached[i];
+	}
+	if (!vertex) {
+		glDeleteShader(fragment);
+		present_shader_build_failed("finding the vertex shader", 0, 0);
+		return false;
+	}
+	GLuint program = glCreateProgram();
+	if (!program) {
+		glDeleteShader(fragment);
+		present_shader_build_failed("creating the program", 0, 0);
+		return false;
+	}
+	glAttachShader(program, vertex);
+	glAttachShader(program, fragment);
+	glLinkProgram(program);
+	glDeleteShader(fragment);
+	GLint linked = GL_FALSE;
+	glGetProgramiv(program, GL_LINK_STATUS, &linked);
+	if (!linked) {
+		present_shader_build_failed("linking", 0, program);
+		glDeleteProgram(program);
+		return false;
+	}
+	present_shader = (struct shader){
+		.program = program,
+		.world_transform = glGetUniformLocation(program, "world_transform"),
+		.view_transform = glGetUniformLocation(program, "view_transform"),
+		.texture = glGetUniformLocation(program, "tex"),
+		.vertex_pos = glGetAttribLocation(program, "vertex_pos"),
+		.vertex_uv = glGetAttribLocation(program, "vertex_uv")
+	};
+	present_scaling_uniform = glGetUniformLocation(program, "scaling");
+	return true;
+}
+
+static void prepare_present_job(struct gfx_render_job *job, void *data)
+{
+	glUniform1i(present_scaling_uniform, *(int *)data);
+}
+
+static void prepare_standard_present_job(struct gfx_render_job *job, void *data)
+{
+	glUniform1i(standard_opaque_uniform, 1);
+}
+
 static int gl_initialize(void)
 {
 	gfx_load_shader(&default_shader, "shaders/render.v.glsl", "shaders/render.f.glsl");
+	standard_opaque_uniform = glGetUniformLocation(default_shader.program, "opaque");
 
 	const struct gfx_vertex vertex_data[] = {
 		//  x,   y,   z,   w,   u,   v
@@ -254,6 +381,11 @@ int gfx_init(void)
 				       SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
 	if (!sdl.window)
 		ERROR("SDL_CreateWindow failed: %s", SDL_GetError());
+#ifdef __APPLE__
+	/* Native geometry for the window reset only; SDL keeps its focus handling. */
+	if (window_settings_active() && !gfx_host_attach(sdl.window))
+		WARNING("Native window controls unavailable");
+#endif
 
 	set_window_title();
 
@@ -283,6 +415,8 @@ int gfx_init(void)
 
 void gfx_fini(void)
 {
+	gfx_host_detach(sdl.window);
+	glDeleteProgram(present_shader.program);
 	glDeleteProgram(default_shader.program);
 	SDL_DestroyWindow(sdl.window);
 	SDL_FreeFormat(sdl.format);
@@ -323,19 +457,189 @@ void gfx_set_window_logical_size(int w, int h)
 	main_surface_init(w, h);
 }
 
+/* Display mode for exclusive fullscreen (type 0 == 0). The rule is the one
+ * of the original's EnumDisplaySettings enumerator (0x730fc0): among the
+ * modes at least as large as the logical size, starting from 9999x9999, a
+ * mode replaces the best one only when BOTH its width and its height are
+ * smaller. That enumerator is the original's fallback; its usual path is
+ * probably another selector (internal mode 0), which is not reproduced.
+ * The original applies the rule in the order Windows lists the modes, and
+ * that order has not been verified, so this is the port's counterpart of
+ * the rule, not an equivalent of it.
+ * SDL lists the modes from large to small (width, then height). Walked in
+ * that order the rule skips a mode equal to the logical size when the best
+ * mode so far already has the same width or the same height (1280x800 taken
+ * as the best before 1280x720 is reached); a taller mode that comes first
+ * without becoming the best does no harm. So SDL's list is walked
+ * backwards, from small to large. Of the size that
+ * wins, the mode SDL lists first is used (SDL orders equal sizes by bit
+ * depth, then refresh rate, highest first). */
+static bool window_fullscreen_mode(SDL_DisplayMode *selected)
+{
+	int best_w = 9999, best_h = 9999;
+	bool found = false;
+	int count = SDL_GetNumDisplayModes(0);
+	SDL_DisplayMode mode;
+	for (int i = count - 1; i >= 0; i--) {
+		if (SDL_GetDisplayMode(0, i, &mode) < 0)
+			continue;
+		if (mode.w >= sdl.w && mode.h >= sdl.h &&
+				mode.w < best_w && mode.h < best_h) {
+			best_w = mode.w;
+			best_h = mode.h;
+			found = true;
+		}
+	}
+	for (int i = 0; found && i < count; i++) {
+		if (SDL_GetDisplayMode(0, i, &mode) == 0 &&
+				mode.w == best_w && mode.h == best_h) {
+			*selected = mode;
+			return true;
+		}
+	}
+	return false;
+}
+
 bool gfx_set_fullscreen(bool enable)
 {
 	uint32_t flags = enable ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
-	if (SDL_SetWindowFullscreen(sdl.window, flags) < 0) {
-		WARNING("Failed to set fullscreen mode: %s", SDL_GetError());
+	bool v14 = window_settings_active();
+	if (v14 && !sdl.window)
 		return false;
+	if (v14 && enable) {
+		/* A newer fullscreen request supersedes an unfinished window reset. */
+		window_reset_pending = window_reset_wait_restore = false;
+		if (!window_aspect) {
+			SDL_DisplayMode mode;
+			if (!window_fullscreen_mode(&mode) ||
+					SDL_SetWindowDisplayMode(sdl.window, &mode) < 0) {
+				WARNING("No usable fullscreen display mode");
+				return false;
+			}
+			flags = SDL_WINDOW_FULLSCREEN;
+		}
+		/* The native fullscreen target is the primary display. Keep the
+		 * previous window position when SDL must move there first. */
+		if (!gfx_is_fullscreen() && SDL_GetWindowDisplayIndex(sdl.window) > 0) {
+			SDL_GetWindowPosition(sdl.window,
+					&fullscreen_window_x, &fullscreen_window_y);
+			fullscreen_moved_window = true;
+			SDL_SetWindowPosition(sdl.window,
+					SDL_WINDOWPOS_CENTERED_DISPLAY(0),
+					SDL_WINDOWPOS_CENTERED_DISPLAY(0));
+		}
+	}
+	int result = SDL_SetWindowFullscreen(sdl.window, flags);
+	if (v14)
+		gfx_host_fullscreen_call_finished(sdl.window);
+	if (result < 0) {
+		WARNING("Failed to set fullscreen mode: %s", SDL_GetError());
+		if (v14 && fullscreen_moved_window && !gfx_is_fullscreen()) {
+			SDL_SetWindowPosition(sdl.window, fullscreen_window_x,
+					fullscreen_window_y);
+			fullscreen_moved_window = false;
+		}
+		return false;
+	}
+	if (v14 && !enable && fullscreen_moved_window) {
+		SDL_SetWindowPosition(sdl.window, fullscreen_window_x,
+				fullscreen_window_y);
+		fullscreen_moved_window = false;
 	}
 	return true;
 }
 
 bool gfx_is_fullscreen(void)
 {
+	if (window_settings_active() && !sdl.window)
+		return false;
 	return SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
+}
+
+void gfx_set_window_settings(bool aspect, int scaling)
+{
+	if (!window_settings_active())
+		return;
+	bool aspect_changed = aspect != window_aspect;
+	window_aspect = aspect;
+	window_scaling = scaling;
+	if (aspect_changed && sdl.window && gfx_is_fullscreen()) {
+		/* The native setter (0x4c1520) stores the new value first and
+		 * ignores whether leaving and re-entering fullscreen succeed; it
+		 * re-enters even when leaving failed. Here SystemService has
+		 * stored the new value as well, but fullscreen is re-entered only
+		 * after leaving it succeeded. */
+		if (gfx_set_fullscreen(false))
+			gfx_set_fullscreen(true);
+	}
+}
+
+static void window_reset_geometry(void)
+{
+	struct gfx_host_geometry geometry;
+	window_reset_pending = false;
+	if (!gfx_host_get_geometry(sdl.window, &geometry))
+		return;
+	/* The port's configured initial client size stands in for the native
+	 * settings service. Do not shrink it to the desktop's usable area. */
+	int width = config.view_width, height = config.view_height;
+	if (width <= 0 || height <= 0)
+		return;
+	double outer_w = geometry.outer.w + width - geometry.client.w;
+	double outer_h = geometry.outer.h + height - geometry.client.h;
+	double x = geometry.primary.x + trunc((geometry.primary.w - outer_w) / 2);
+	double y = geometry.primary.y + fmax(trunc((geometry.primary.h - outer_h) / 2), 0);
+	SDL_SetWindowSize(sdl.window, width, height);
+	gfx_host_set_outer_position(sdl.window, x, y);
+}
+
+bool gfx_init_main_window_pos_size(void)
+{
+	if (!window_settings_active() || !sdl.window)
+		return true;
+	window_reset_pending = window_reset_wait_restore = false;
+	if (SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED) {
+		SDL_RestoreWindow(sdl.window);
+		if (SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED) {
+			/* Cocoa may notify SDL after this call returns. Keep the
+			 * request until restoration, replacement, or window teardown. */
+			window_reset_pending = window_reset_wait_restore = true;
+			return true;
+		}
+	}
+	if (gfx_is_fullscreen() && !gfx_set_fullscreen(false))
+		return true;
+	SDL_RestoreWindow(sdl.window);
+	if (gfx_host_transitioning(sdl.window)) {
+		window_reset_pending = true;
+		return true;
+	}
+	window_reset_geometry();
+	return true;
+}
+
+void gfx_flush_window_events(void)
+{
+	if (!window_settings_active() || !sdl.window) {
+		window_reset_pending = window_reset_wait_restore = false;
+		return;
+	}
+	if (SDL_HasEvent(SDL_WINDOWEVENT))
+		return;
+	if (window_reset_pending && window_reset_wait_restore) {
+		if (SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED)
+			return;
+		gfx_init_main_window_pos_size();
+	}
+	if (window_reset_pending) {
+		if (gfx_host_transitioning(sdl.window))
+			return;
+		if (gfx_is_fullscreen() ||
+				(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED))
+			window_reset_pending = false;
+		else
+			window_reset_geometry();
+	}
 }
 
 void gfx_toggle_fullscreen(void)
@@ -347,6 +651,23 @@ void gfx_update_screen_scale(void)
 {
 	int display_w, display_h;
 	SDL_GL_GetDrawableSize(sdl.window, &display_w, &display_h);
+	if (window_settings_active()) {
+		if (display_w <= 0 || display_h <= 0 || sdl.w <= 0 || sdl.h <= 0) {
+			sdl.viewport = (SDL_Rect){ 0, 0, 0, 0 };
+			return;
+		}
+		/* 0x4c4c60 fits width first, truncates, then tests the height. */
+		int64_t fit_h = (int64_t)display_w * sdl.h / sdl.w;
+		int w = display_w;
+		if (fit_h > display_h) {
+			fit_h = display_h;
+			w = (int64_t)display_h * sdl.w / sdl.h;
+		}
+		int h = fit_h;
+		sdl.viewport = (SDL_Rect){ max((display_w - w) / 2, 0),
+			max((display_h - h) / 2, 0), w, h };
+		return;
+	}
 
 	if (display_w * sdl.h == display_h * sdl.w) {
 		// The aspect ratios are the same, just scale appropriately.
@@ -608,7 +929,60 @@ void gfx_swap(void)
 		.view_transform = wv_transform[0],
 		.data = view
 	};
+	bool v14 = window_settings_active();
+	GLint min_filter = GL_LINEAR, mag_filter = GL_LINEAR;
+	GLint wrap_s = GL_REPEAT, wrap_t = GL_REPEAT;
+	int effective_scaling = window_scaling;
+	struct shader standard_present_shader = default_shader;
+	bool standard_fallback = false;
+	if (v14) {
+		int drawable_w = 0, drawable_h = 0;
+		SDL_GL_GetDrawableSize(sdl.window, &drawable_w, &drawable_h);
+		/* 0x4c4050 bypasses the scaling pass when the complete target
+		 * matches the logical size (0x4c4c60), even with Bicubic stored.
+		 * Compare the target, not the fitted content rectangle. */
+		if (drawable_w <= 0 || drawable_h <= 0 ||
+				(drawable_w == sdl.w && drawable_h == sdl.h))
+			effective_scaling = 0;
+		if (prepare_present_shader()) {
+			present_shader.prepare = prepare_present_job;
+			job.shader = &present_shader;
+			job.data = &effective_scaling;
+		} else {
+			if (effective_scaling == 1)
+				effective_scaling = 0;
+			/* The standard native presentation ignores source alpha.
+			 * Reuse the already linked shader without another allocation. */
+			standard_present_shader.prepare = prepare_standard_present_job;
+			job.shader = &standard_present_shader;
+			standard_fallback = true;
+		}
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, view->handle);
+		glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+		glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag_filter);
+		glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &wrap_s);
+		glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &wrap_t);
+		/* Only effective zero selects linear; unknown integers retain the
+		 * standard shader with point sampling, as does the native selector. */
+		GLint filter = effective_scaling == 0 ? GL_LINEAR : GL_NEAREST;
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
 	gfx_render(&job);
+	if (standard_fallback) {
+		glUseProgram(default_shader.program);
+		glUniform1i(standard_opaque_uniform, 0);
+		glUseProgram(0);
+	}
+	if (v14) {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_filter);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_s);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_t);
+	}
 
 	uint64_t perf_swap_start = gfx_stage2_perf_begin_swap();
 	SDL_GL_SwapWindow(sdl.window);

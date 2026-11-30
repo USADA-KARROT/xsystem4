@@ -96,7 +96,8 @@ static bool SystemService_ChangeFullScreen(void)
 
 static bool SystemService_InitMainWindowPosAndSize(void)
 {
-	/* window position managed by SDL/window manager */
+	if (ain && ain->version == 14)
+		return gfx_init_main_window_pos_size();
 	return true;
 }
 
@@ -230,7 +231,7 @@ enum window_settings_id {
  * v14 (Dohna Dohna) numbers its window settings differently from the table
  * above.  The original takes these five types and refuses every other one:
  *
- *   0  keep the aspect ratio                       0 or 1    starts as 1
+ *   0  keep the aspect ratio (full-screen mode)    0 or 1    starts as 1
  *   1  scaling type (0 default, 1 bicubic)         a number  starts as 1
  *   2  minimize a deactivated full-screen window   0 or 1    starts as 1
  *   3  ask before "back to title" (window menu)    0 or 1    starts as 1
@@ -244,12 +245,19 @@ enum window_settings_id {
  * v14 game uses it or still the older one is not known; the older one was
  * written from the games before it.
  *
- * Types 0 to 3 are kept only and have no effect here: the view always keeps
- * its aspect ratio and has one scaling filter, a full-screen window is not
- * minimized when it is deactivated, and there is no window menu. Type 4 is
- * read by the script before its own "quit the game" and, as in the original
- * (0x4be920 reads the byte that type 4 sets, [wnd+0x86]), by the window
- * when it is closed: input_set_close_confirm.
+ * Types 0 and 1 take effect in v14 (apply_window_settings_v14, then
+ * gfx_set_window_settings in video.c).  Despite its name, type 0 picks how
+ * full screen is entered (the original sets its display setting's internal
+ * mode to 2 for 1 and to 0 for 0): 1 keeps the desktop's display mode and
+ * fits the view into it with its aspect ratio kept; 0 switches the display
+ * to a mode near the logical size (exclusive full screen).  Type 1 is the
+ * filter of the scaled view.  Types 2 and 3 are kept only: type 2 does not
+ * minimize anything, and there is no window menu.  In exclusive full screen
+ * (type 0 == 0) SDL itself minimizes a deactivated window and restores the
+ * desktop's display mode, switching back when the window is restored,
+ * whatever type 2 holds.  Type 4 is read by the script before its own "quit
+ * the game" and, as in the original (0x4be920 reads the byte that type 4
+ * sets, [wnd+0x86]), by the window when it is closed: input_set_close_confirm.
  */
 enum window_settings_v14_id {
 	WINDOW_SETTINGS_V14_ASPECT_RATIO = 0,
@@ -273,6 +281,14 @@ static const char *const window_settings_v14_keys[NR_WINDOW_SETTINGS_V14] = {
 static bool window_settings_is_v14(void)
 {
 	return ain->version >= 14;
+}
+
+static void apply_window_settings_v14(void)
+{
+	if (ain->version == 14)
+		gfx_set_window_settings(
+			window_settings_v14[WINDOW_SETTINGS_V14_ASPECT_RATIO],
+			window_settings_v14[WINDOW_SETTINGS_V14_SCALING_TYPE]);
 }
 
 /*
@@ -323,6 +339,8 @@ static bool window_setting_v14_set(int type, int value)
 	if (window_settings_v14[type] == value)
 		return true;
 	window_settings_v14[type] = value;
+	if (type <= WINDOW_SETTINGS_V14_SCALING_TYPE)
+		apply_window_settings_v14();
 	if (type == WINDOW_SETTINGS_V14_CLOSE_GAME_CONFIRM)
 		input_set_close_confirm(value);
 	save_window_settings_v14();
@@ -352,6 +370,7 @@ static void load_window_settings(void)
 {
 	if (window_settings_is_v14()) {
 		load_window_settings_v14();
+		apply_window_settings_v14();
 		input_set_close_confirm(window_settings_v14[WINDOW_SETTINGS_V14_CLOSE_GAME_CONFIRM]);
 		return;
 	}

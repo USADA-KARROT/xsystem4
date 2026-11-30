@@ -232,6 +232,10 @@ static void init_probe(const char *path) {
 #include "resume_unreadable_fixture.inc"
 #include "struct_assign_string_fixture.inc"
 #include "struct_assign_share_fixture.inc"
+#include "window_policy_fixture.inc"
+#include "window_filter_oracle.inc"
+#include "window_alpha_fixture.inc"
+#include "window_present_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
     assert(argc==3);init_probe(argv[1]);
@@ -364,6 +368,9 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"encoding-select"))return test_encoding_select();
     if(!strcmp(argv[2],"mosaic-effect"))return test_mosaic_effect();
     if(!strcmp(argv[2],"mosaic-render"))return test_mosaic_render();
+    if(!strcmp(argv[2],"window-policy"))return test_window_policy();
+    if(!strcmp(argv[2],"window-present"))return test_window_present();
+    if(!strcmp(argv[2],"window-present-helper"))return wp_present_helper();
     if(!strcmp(argv[2],"drag-flag"))return test_drag_flag();
     if(!strcmp(argv[2],"array-struct-copy"))return test_array_struct_copy();
     if(!strcmp(argv[2],"array-enum-member"))return test_array_enum_member();

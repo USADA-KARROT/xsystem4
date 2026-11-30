@@ -1,5 +1,6 @@
 from pathlib import Path
 import argparse,hashlib,json,os,shlex,subprocess
+from window_probe_shadow import instrument_video
 # XS4_SRC / XS4_ASAN_BUILD / XS4_OPTIMIZED_BUILD override the original fixed layout (see ../README.md).
 here=Path(__file__).resolve().parent;root=here.parents[2]
 source=Path(os.environ.get('XS4_SRC') or root/'work/stage2/source')
@@ -75,7 +76,7 @@ video_shadow=here/'probe-video.c'
 # without the window that function asks for its drawable size. The engine's surface has no alpha; this
 # one has, like the textures the other fixtures draw into (which draws the windowless context drops
 # is in save_thumbnail_fixture.inc).
-video_shadow.write_text((source/'src/video.c').read_text()+"\nvoid probe_gl_initialize(void) { gl_initialize(); }\n"
+video_shadow.write_text(instrument_video((source/'src/video.c').read_text(), here)+"\nvoid probe_gl_initialize(void) { gl_initialize(); }\n"
     "void probe_main_surface_init(int w, int h) { sdl.w = sdl.viewport.w = w; sdl.h = sdl.viewport.h = h; sdl.viewport.x = sdl.viewport.y = 0;"
     " world_view_transform[0][0] = 2.0 / w; world_view_transform[1][1] = 2.0 / h; gfx_delete_texture(&main_surface);"
     " gfx_init_texture_blank(&main_surface, w, h); glGenFramebuffers(1, &main_surface_fb); glBindFramebuffer(GL_FRAMEBUFFER, main_surface_fb);"
@@ -128,9 +129,9 @@ result['source_sha256']={str(p.relative_to(source)):hashlib.sha256(p.read_bytes(
 result['source_sha256']['src/movie_ffmpeg.c']=hashlib.sha256((source/'src/movie_ffmpeg.c').read_bytes()).hexdigest()
 result['movie_fixture_manifest']={'path':str(movie_fixture_dir/'manifest.json'),'sha256':hashlib.sha256((movie_fixture_dir/'manifest.json').read_bytes()).hexdigest()}
 result['apeg_fixture_manifest']={'path':str(apeg_fixture_dir/'manifest.json'),'sha256':hashlib.sha256((apeg_fixture_dir/'manifest.json').read_bytes()).hexdigest()}
-for f in ['src/apeg.c','include/apeg.h']:
+for f in ['src/apeg.c','include/apeg.h','src/input.c','src/hll/SystemService.c','include/gfx/gfx.h','src/meson.build','src/video_macos.m','include/gfx/host.h','shaders/present.f.glsl','shaders/render.f.glsl']:
     if (source/f).exists():result['source_sha256'][f]=hashlib.sha256((source/f).read_bytes()).hexdigest()
-result['fixture_sha256']={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in here.iterdir() if p.is_file() and p.suffix in ['.c','.inc','.py'] and p.name!='instrumented-vm.inc'}
+result['fixture_sha256']={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in here.iterdir() if p.is_file() and p.suffix in ['.c','.inc','.py','.h'] and p.name!='instrumented-vm.inc'}
 result['source_sha256']['include/vm.h']=hashlib.sha256((source/'include/vm.h').read_bytes()).hexdigest()
 (here/('build-'+a.variant+'.json')).write_text(json.dumps(result,indent=2)+'\n')
 print(json.dumps({k:result[k] for k in ['variant','vm_sha256','binary_sha256']}))
