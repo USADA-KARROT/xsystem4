@@ -27,6 +27,7 @@
 #include "system4/savefile.h"
 #include "system4/string.h"
 
+#include "perf_trace.h"
 #include "savedata.h"
 #include "vm.h"
 #include "vm/heap.h"
@@ -602,10 +603,12 @@ int delete_save_file(const char *filename)
 		return 0;
 	}
 	if (remove_utf8(path)) {
+		save_delete_trace("vm.DeleteSaveFile", path, false);
 		WARNING("remove(\"%s\"): %s", display_utf0(path), strerror(errno));
 		free(path);
 		return 0;
 	}
+	save_delete_trace("vm.DeleteSaveFile", path, true);
 	free(path);
 	return 1;
 }

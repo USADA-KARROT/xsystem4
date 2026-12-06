@@ -14,7 +14,8 @@ SDL_NAMES = (
     'GL_SetSwapInterval', 'GL_GetSwapInterval', 'LoadFile',
 )
 HOST_NAMES = ('attach', 'detach', 'get_geometry', 'set_outer_position',
-              'transitioning', 'fullscreen_call_finished')
+              'transitioning', 'fullscreen_call_finished', 'space_state',
+              'native_transition', 'take_space_windowed', 'occluded')
 
 # Window or display calls of video.c that are deliberately not remapped, and
 # the only functions they may appear in. The probe never runs gfx_init or
@@ -97,6 +98,10 @@ def instrument_video(source: str, here: Path) -> str:
     body = 'static void wp_bind_present_target(void);\nstatic void wp_swap_window(SDL_Window *);\n' + body
     source = source[:a] + body + source[b:]
     prefix = '#define WP_HAVE_PRESENT_SHADER 1\n' if 'static struct shader present_shader;' in source else ''
+    if 'void gfx_sync_system_full_screen(void)' in source:
+        prefix += '#define WP_HAVE_SYSTEM_SPACE_SYNC 1\n'
+    if 'void gfx_toggle_fullscreen_at(uint32_t pressed_at)' in source:
+        prefix += '#define WP_HAVE_TOGGLE_AT 1\n'
     prefix += ''.join(f'#define SDL_{n} wp_sdl_{n}\n' for n in SDL_NAMES)
     prefix += ''.join(f'#define gfx_host_{n} wp_host_{n}\n' for n in HOST_NAMES)
     tail = (here / 'window_video_shadow.inc').read_text()

@@ -57,8 +57,12 @@ static struct wp_actions wp_events;
 static int wp_swap_interval;
 static bool wp_restore_ok, wp_geometry_ok, wp_transition, wp_negative_odd;
 static int wp_fullscreen_exit_result, wp_fullscreen_enter_result;
+static int wp_fullscreen_desktop_result; /* desktop requests only (adopting a Space) */
 static int wp_display_mode_result;
 static int wp_fullscreen_calls;
+/* Space model (wp_host_space_model): off for every case written before it. */
+static bool wp_space_model, wp_native_space, wp_native_anim, wp_native_leaving, wp_space_rect_valid;
+static struct wp_rect wp_space_rect, wp_windowed, wp_native_saved;
 /* Mode tables in SDL's own order (SDL_video.c cmpmodes: width, then
  * height, then bit depth, then refresh rate, each from high to low). */
 #define WP_MODE(w, h, hz) { SDL_PIXELFORMAT_RGBA32, w, h, hz, NULL }
@@ -94,8 +98,11 @@ void wp_host_start(int version, int flags)
     wp_restore_ok = wp_geometry_ok = true;
     wp_transition = wp_negative_odd = false;
     wp_fullscreen_exit_result = wp_fullscreen_enter_result = 0;
+    wp_fullscreen_desktop_result = 0;
     wp_display_mode_result = 0;
     wp_fullscreen_calls = 0;
+    wp_space_model = wp_native_space = wp_native_anim = wp_native_leaving = wp_space_rect_valid = false;
+    wp_windowed = wp_native_saved = (struct wp_rect){ 10, 20, 800, 600 };
     wp_modes = wp_modes_four;
     wp_modes_count = (int)(sizeof wp_modes_four / sizeof *wp_modes_four);
     memset(&wp_events, 0, sizeof wp_events);
@@ -142,11 +149,87 @@ void wp_host_restore_result(bool succeeds) { wp_restore_ok = succeeds; }
 void wp_host_fullscreen_result(int result) { wp_fullscreen_exit_result = wp_fullscreen_enter_result = result; }
 void wp_host_fullscreen_results(int exit_result, int enter_result)
 { wp_fullscreen_exit_result = exit_result; wp_fullscreen_enter_result = enter_result; }
+void wp_host_fullscreen_desktop_result(int result) { wp_fullscreen_desktop_result = result; }
 void wp_host_display_mode_result(int result) { wp_display_mode_result = result; }
 void wp_host_geometry_result(bool succeeds) { wp_geometry_ok = succeeds; }
 void wp_host_transition(bool transitioning) { wp_transition = transitioning; }
 void wp_host_geometry_fixture(bool negative_odd) { wp_negative_odd = negative_odd; }
 struct wp_actions wp_host_actions(void) { return wp_events; }
+
+static struct wp_rect wp_rect_now(void) { return (struct wp_rect){ wp_window_x, wp_window_y, wp_window_w, wp_window_h }; }
+static void wp_rect_set(struct wp_rect r) { wp_window_x = r.x; wp_window_y = r.y; wp_window_w = r.w; wp_window_h = r.h; }
+void wp_host_space_model(bool on) { wp_space_model = on; }
+void wp_host_set_native_transition(bool animating) { wp_native_anim = animating; }
+void wp_host_native_leaving(bool leaving) { wp_native_leaving = leaving; }
+bool wp_host_native_space(void) { return wp_native_space; }
+struct wp_rect wp_host_window_rect(void) { return wp_rect_now(); }
+struct wp_rect wp_host_windowed(void) { return wp_windowed; }
+/* The user's own toggle, settled. Entering: SDL 2.32.10 adds no fullscreen
+ * bit, and its resize/move events (flags without a fullscreen bit) make the
+ * Space's frame its windowed rect; video_macos.m records the rect from
+ * before at WillEnter. Leaving: AppKit restores the frame from before. */
+void wp_host_user_space(bool enter)
+{
+    if (enter && !wp_native_space) {
+        wp_space_rect_valid = !(wp_flags & SDL_WINDOW_FULLSCREEN);
+        if (wp_space_rect_valid) {
+            wp_space_rect = wp_rect_now();
+            wp_windowed = (struct wp_rect){ 0, 0, 1920, 1080 };
+        }
+        wp_native_saved = wp_rect_now();
+        wp_rect_set((struct wp_rect){ 0, 0, 1920, 1080 });
+        wp_native_space = true;
+    } else if (!enter && wp_native_space) {
+        wp_native_space = false;
+        wp_space_rect_valid = false;
+        wp_rect_set(wp_native_saved);
+        if (!(wp_flags & SDL_WINDOW_FULLSCREEN))
+            wp_windowed = wp_native_saved;
+    }
+}
+/* AppKit's own exit from a Space restores the frame from before it. */
+static void wp_space_leave(void) { wp_native_space = false; wp_rect_set(wp_native_saved); }
+/* SDL_SetWindowFullscreen in SDL 2.32.10 (SDL_video.c, SDL_cocoawindow.m)
+ * as far as these cases need it; the result injection was applied first. */
+static void wp_space_fullscreen(Uint32 f)
+{
+    Uint32 cur = wp_flags & SDL_WINDOW_FULLSCREEN_DESKTOP;
+    if (f == cur)
+        return; /* SDL's own early return: nothing changes */
+    if (wp_native_anim && wp_native_leaving && !f && cur == SDL_WINDOW_FULLSCREEN_DESKTOP) {
+        /* Leaving while the user's exit animates: SDL finds the window
+         * already leaving and waits, pumping, until the exit is done. */
+        wp_native_anim = wp_native_leaving = false;
+        wp_space_leave();
+        return;
+    }
+    if (wp_native_anim)
+        wp_events.transition_calls++;
+    if (f == SDL_WINDOW_FULLSCREEN) {
+        if (wp_native_space && cur != SDL_WINDOW_FULLSCREEN_DESKTOP) {
+            /* Not SDL's Space: setStyleMask:Borderless clears the full
+             * screen style outside a transition; AppKit throws (the game
+             * ends there). */
+            wp_mark('X'); wp_events.appkit_exceptions++;
+        } else if (wp_native_space) {
+            wp_space_leave(); /* SDL leaves its Space first and waits */
+        }
+        wp_rect_set((struct wp_rect){ 0, 0, wp_events.selected_w, wp_events.selected_h });
+    } else if (f == SDL_WINDOW_FULLSCREEN_DESKTOP) {
+        if (cur == SDL_WINDOW_FULLSCREEN)
+            wp_rect_set(wp_windowed);
+        if (!wp_native_space) { /* SDL enters a Space; flags were set first */
+            wp_native_saved = wp_rect_now();
+            wp_rect_set((struct wp_rect){ 0, 0, 1920, 1080 });
+            wp_native_space = true;
+        } /* else: already in the Space, nothing native changes */
+    } else if (cur == SDL_WINDOW_FULLSCREEN_DESKTOP) {
+        if (wp_native_space)
+            wp_space_leave();
+    } else {
+        wp_rect_set(wp_windowed); /* out of exclusive: SDL's windowed rect */
+    }
+}
 
 Uint32 wp_sdl_GetWindowFlags(SDL_Window *w) { return wp_host_active ? wp_flags : SDL_GetWindowFlags(w); }
 int wp_sdl_SetWindowFullscreen(SDL_Window *w, Uint32 f)
@@ -156,7 +239,9 @@ int wp_sdl_SetWindowFullscreen(SDL_Window *w, Uint32 f)
     else { wp_mark('F'); wp_events.fullscreen_exits++; }
     wp_fullscreen_calls++;
     int result = f ? wp_fullscreen_enter_result : wp_fullscreen_exit_result;
+    if (f == SDL_WINDOW_FULLSCREEN_DESKTOP && wp_fullscreen_desktop_result < 0) result = wp_fullscreen_desktop_result;
     if (result < 0) return result;
+    if (wp_space_model) wp_space_fullscreen(f);
     wp_flags = (wp_flags & ~SDL_WINDOW_FULLSCREEN_DESKTOP) | f;
     return result;
 }
@@ -181,11 +266,24 @@ void wp_sdl_GetWindowSize(SDL_Window *w, int *x, int *y)
 void wp_sdl_SetWindowSize(SDL_Window *w, int x, int y)
 {
     if (!wp_host_active) { SDL_SetWindowSize(w, x, y); return; }
+    if (wp_space_model) {
+        /* SDL stores the windowed size; in fullscreen that is all it does. */
+        wp_windowed.w = x; wp_windowed.h = y;
+        if (wp_flags & SDL_WINDOW_FULLSCREEN) { wp_mark('w'); wp_events.windowed_sets++; return; }
+        if (wp_native_space) wp_events.space_resizes++;
+    }
     wp_mark('Z'); wp_events.resizes++; wp_events.resize_w = wp_window_w = x; wp_events.resize_h = wp_window_h = y;
 }
 void wp_sdl_SetWindowPosition(SDL_Window *w, int x, int y)
 {
     if (!wp_host_active) { SDL_SetWindowPosition(w, x, y); return; }
+    if (wp_space_model) {
+        if (wp_flags & SDL_WINDOW_FULLSCREEN) {
+            wp_windowed.x = x; wp_windowed.y = y; wp_mark('v'); wp_events.windowed_sets++; return;
+        }
+        wp_windowed.x = x; wp_windowed.y = y;
+        if (wp_native_space) wp_events.space_resizes++;
+    }
     wp_mark('P'); wp_events.positions++; wp_events.x = wp_window_x = x; wp_events.y = wp_window_y = y;
 }
 void wp_sdl_GetWindowPosition(SDL_Window *w, int *x, int *y)
@@ -286,6 +384,7 @@ bool wp_host_get_geometry(SDL_Window *w, struct gfx_host_geometry *out)
 bool wp_host_set_outer_position(SDL_Window *w, double x, double y)
 {
     if (!wp_host_active) return gfx_host_set_outer_position(w, x, y);
+    if (wp_space_model && wp_native_space) wp_events.space_resizes++;
     wp_mark('P'); wp_events.positions++; wp_events.x = x; wp_events.y = y; return true;
 }
 bool wp_host_transitioning(SDL_Window *w)
@@ -299,6 +398,30 @@ void wp_host_fullscreen_call_finished(SDL_Window *w)
     if (wp_fullscreen_calls != wp_events.fullscreen_finished + 1) wp_events.finish_out_of_order++;
     wp_events.fullscreen_finished++;
 }
+/* The four queries about the system's own full screen. The probe never
+ * attaches a native window (gfx_init is not run), so outside the window
+ * cases the real functions would answer false as well; they are not called,
+ * which keeps this shadow linkable against an engine without them. */
+bool wp_host_space_state(SDL_Window *w, bool *in_space)
+{
+    (void)w;
+    if (!wp_host_active || !wp_space_model || !in_space || (wp_native_anim && !wp_native_leaving) ||
+        (wp_flags & SDL_WINDOW_MINIMIZED))
+        return false;
+    *in_space = !wp_native_anim && wp_native_space; /* a Space being left counts as left */
+    return true;
+}
+bool wp_host_native_transition(SDL_Window *w)
+{ (void)w; return wp_host_active && wp_space_model && wp_native_anim; }
+bool wp_host_take_space_windowed(SDL_Window *w, SDL_Rect *out)
+{
+    (void)w;
+    if (!wp_host_active || !wp_space_model || !out || !wp_space_rect_valid) return false;
+    *out = (SDL_Rect){ wp_space_rect.x, wp_space_rect.y, wp_space_rect.w, wp_space_rect.h };
+    wp_space_rect_valid = false;
+    return true;
+}
+bool wp_host_occluded(SDL_Window *w) { (void)w; return false; }
 #endif
 
 /* Direct calls into video.c's own v14 policy, bypassing SystemService's
@@ -310,6 +433,23 @@ bool wp_video_direct_c7(void)
     return gfx_init_main_window_pos_size();
 #else
     return true;
+#endif
+}
+void wp_video_direct_toggle(void) { gfx_toggle_fullscreen(); }
+/* Before gfx_toggle_fullscreen_at, F11 had no time: toggled now. */
+void wp_video_direct_toggle_at(uint32_t pressed_at)
+{
+#ifdef WP_HAVE_TOGGLE_AT
+    gfx_toggle_fullscreen_at(pressed_at);
+#else
+    (void)pressed_at;
+    gfx_toggle_fullscreen();
+#endif
+}
+void wp_video_direct_sync(void)
+{
+#ifdef WP_HAVE_SYSTEM_SPACE_SYNC
+    gfx_sync_system_full_screen();
 #endif
 }
 void wp_video_direct_settings(bool aspect, int scaling)

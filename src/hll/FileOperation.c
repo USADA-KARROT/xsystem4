@@ -30,6 +30,7 @@
 #include "vm/heap.h"
 #include "vm/page.h"
 #include "hll.h"
+#include "perf_trace.h"
 
 static bool FileOperation_ExistFile(struct string *file_name)
 {
@@ -118,7 +119,13 @@ static bool rmtree(const char *path)
 				if (!rmtree(utf8_path))
 					ok = false;
 			} else {
-				if (remove_utf8(utf8_path) < 0) {
+				int removed = remove_utf8(utf8_path);
+				/* Kept for other games: in the game this was checked
+				 * on, only its built-in editors call DeleteFolder, and
+				 * its saves are deleted through the system library's
+				 * DeleteSaveFile (hll/system.c), not the VM syscall. */
+				save_delete_trace("FileOperation.DeleteFolder", utf8_path, removed >= 0);
+				if (removed < 0) {
 					WARNING("remove(\"%s\"): %s", display_utf0(utf8_path), strerror(errno));
 					ok = false;
 				}

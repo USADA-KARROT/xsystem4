@@ -32,6 +32,7 @@
 #include "sprite.h"
 #include "parts.h"
 #include "parts_internal.h"
+#include "perf_trace.h"
 #include "reign.h"
 
 struct parts_list parts_list = TAILQ_HEAD_INITIALIZER(parts_list);
@@ -3424,6 +3425,9 @@ bool PE_save_thumbnail(struct string *filename, int reduction_factor)
 {
 	if (reduction_factor < 1)
 		reduction_factor = 1;
+	// The whole picture (GPU downscale, read back, QNT file) goes to the
+	// opt-in diagnostics as one file write (perf_trace.h).
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 
 	Texture *src = gfx_main_surface();
 	int w = src->w / reduction_factor;
@@ -3453,6 +3457,8 @@ bool PE_save_thumbnail(struct string *filename, int reduction_factor)
 
 	char *path = savedir_path(filename->text);
 	int r = gfx_save_texture(&dst, path, ALCG_QNT);
+	if (perf_start)
+		perf_trace_file_write(path, perf_trace_now() - perf_start);
 	free(path);
 	gfx_delete_texture(&dst);
 	return !!r;

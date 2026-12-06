@@ -42,6 +42,7 @@
 #include "debugger.h"
 #include "gfx/gfx.h"
 #include "gfx/font.h"
+#include "perf_trace.h"
 #include "vm.h"
 
 #include "version.h"
@@ -751,6 +752,8 @@ int main(int argc, char *argv[])
 		set_msgskip_delay(ain, config.msgskip_delay);
 	asset_manager_init();
 	dbg_init(debug_info_path);
+	// Before the first frame: the diagnostics are on or off for the whole run.
+	perf_trace_init();
 	int rc = vm_execute_ain(ain);
 	gfx_wait_pixels_writes();
 	sys_exit(rc);

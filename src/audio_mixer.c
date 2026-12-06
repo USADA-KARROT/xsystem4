@@ -35,6 +35,7 @@
 #include "asset_manager.h"
 #include "audio.h"
 #include "mixer.h"
+#include "perf_trace.h"
 #include "vm.h"
 #include "xsystem4.h"
 
@@ -1288,6 +1289,16 @@ static bool volume_sav_write(const char *path, const uint8_t *data, size_t size)
 #endif
 }
 
+/* The time it takes goes to the opt-in diagnostics (perf_trace.h). */
+static bool volume_sav_write_timed(const char *path, const uint8_t *data, size_t size)
+{
+	uint64_t start = perf_trace_on() ? perf_trace_now() : 0;
+	bool ok = volume_sav_write(path, data, size);
+	if (start)
+		perf_trace_file_write(path, perf_trace_now() - start);
+	return ok;
+}
+
 void mixer_groups_save(void)
 {
 	if (!groups_enabled || !config.save_dir)
@@ -1304,7 +1315,7 @@ void mixer_groups_save(void)
 	if (len == volume_sav_len && !memcmp(buf, volume_sav_bytes, len))
 		return;
 	char *path = savedir_path(VOLUME_SAV);
-	if (volume_sav_write(path, buf, len)) {
+	if (volume_sav_write_timed(path, buf, len)) {
 		memcpy(volume_sav_bytes, buf, len);
 		volume_sav_len = len;
 	} else {

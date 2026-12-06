@@ -80,9 +80,15 @@ void gfx_set_window_logical_size(int w, int h);
 bool gfx_set_fullscreen(bool enable);
 bool gfx_is_fullscreen(void);
 void gfx_toggle_fullscreen(void);
+/* F11, with its key event's SDL timestamp (0: now; SDL stamps a key when its
+ * event pump takes it): refused when stamped before the system full
+ * screen's transition was last seen (v14). Auto-repeated keys are not passed. */
+void gfx_toggle_fullscreen_at(uint32_t pressed_at);
 void gfx_set_window_settings(bool aspect, int scaling);
 bool gfx_init_main_window_pos_size(void);
 void gfx_flush_window_events(void);
+/* v14, once per frame between two frames (SystemService.UpdateView). */
+void gfx_sync_system_full_screen(void);
 void gfx_update_screen_scale(void);
 void gfx_set_wait_vsync(bool wait);
 void gfx_flush(void);

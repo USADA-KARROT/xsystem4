@@ -25,6 +25,7 @@
 #include "cJSON.h"
 #include "gfx/gfx.h"
 #include "json.h"
+#include "perf_trace.h"
 #include "queue.h"
 #include "scene.h"
 #include "xsystem4.h"
@@ -75,6 +76,7 @@ void scene_unregister_sprite(struct sprite *sp)
 
 void scene_render(void)
 {
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	gfx_clear();
 	if (wp.handle) {
 		Rectangle r = RECT(0, 0, wp.w, wp.h);
@@ -88,6 +90,8 @@ void scene_render(void)
 		else
 			WARNING("sprite in scene without render function");
 	}
+	if (perf_start)
+		perf_trace_draw(perf_trace_now() - perf_start);
 }
 
 int scene_set_wp(int cg_no) {

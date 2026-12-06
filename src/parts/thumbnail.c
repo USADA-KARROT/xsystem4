@@ -29,6 +29,7 @@
 
 #include "gfx/gfx.h"
 #include "parts.h"
+#include "perf_trace.h"
 #include "scene.h"
 #include "xsystem4.h"
 
@@ -188,6 +189,9 @@ bool PE_SaveThumbnail(struct string *filename, int width)
 		return true;
 	}
 
+	// The whole picture (drawing, read back, reduction, QNT file) goes to the
+	// opt-in diagnostics as one file write (perf_trace.h).
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	// The picture is of the scene as it is now, not of the frame shown last.
 	scene_render();
 	uint8_t *pixels = gfx_get_pixels(screen);
@@ -196,6 +200,8 @@ bool PE_SaveThumbnail(struct string *filename, int width)
 
 	char *path = thumbnail_path(filename->text);
 	thumbnail_write_qnt(path, thumbnail, width, height);
+	if (perf_start)
+		perf_trace_file_write(path, perf_trace_now() - perf_start);
 	free(path);
 	free(thumbnail);
 	return true;

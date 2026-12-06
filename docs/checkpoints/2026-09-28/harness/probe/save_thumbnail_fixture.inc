@@ -258,6 +258,57 @@ static void st_begin(int w, int h, unsigned seed)
 	st_scene(w, h, seed);
 }
 
+/* With the opt-in diagnostics on (perf_trace.h), the picture's write is
+ * timed (a long frame lists it) and each read of pixels back from the GPU
+ * is counted (gfx_get_pixel, gfx_get_pixels). Output captured; nothing is
+ * printed when it passes. */
+#if __has_include("perf_trace.h")
+#include "perf_trace.h"
+static void st_perf_wiring(void)
+{
+	if (setenv("XSYS4_STAGE2_PERF", "1", 1)) {
+		ST_CHECK(false, "cannot set XSYS4_STAGE2_PERF");
+		return;
+	}
+	perf_trace_init();
+	char before[512], after[512];
+	fflush(stdout); fflush(stderr);
+	FILE *cap = tmpfile();
+	int out_fd = dup(1), err_fd = dup(2);
+	if (!cap || out_fd < 0 || err_fd < 0) {
+		ST_CHECK(false, "cannot capture the output");
+		return;
+	}
+	dup2(fileno(cap), 1); dup2(fileno(cap), 2);
+	int r = st_save("SaveData\\Thumb0000.qnt", 124);
+	perf_trace_window_fields(before, sizeof before);
+	gfx_get_pixel(gfx_main_surface(), 0, 0);
+	free(gfx_get_pixels(gfx_main_surface()));
+	perf_trace_window_fields(after, sizeof after);
+	perf_trace_presented(2 * SDL_GetPerformanceFrequency(), 0);
+	fflush(stdout); fflush(stderr);
+	dup2(out_fd, 1); dup2(err_fd, 2);
+	close(out_fd); close(err_fd);
+	long n = ftell(cap);
+	char *text = calloc(1, (size_t)(n > 0 ? n : 0) + 1);
+	rewind(cap);
+	if (text && n > 0 && fread(text, 1, (size_t)n, cap) != (size_t)n)
+		text[0] = '\0';
+	fclose(cap);
+	unsetenv("XSYS4_STAGE2_PERF");
+	perf_trace_init();
+	unsigned a = 0, b = 0;
+	const char *pa = strstr(before, " read_pixels="), *pb = strstr(after, " read_pixels=");
+	ST_CHECK(r == 1 && pa && pb && sscanf(pa, " read_pixels=%u", &a) == 1 && sscanf(pb, " read_pixels=%u", &b) == 1 &&
+		 b == a + 2, "reads of pixels not counted: save=%d before \"%s\" after \"%s\"", r, pa ? pa : "-", pb ? pb : "-");
+	ST_CHECK(text && strstr(text, "STAGE2_LONG_FRAME  write Thumb0000.qnt ms="),
+		 "the picture's write was not timed: %.300s", text ? text : "");
+	free(text);
+}
+#else
+static void st_perf_wiring(void) { ST_CHECK(false, "perf_trace.h does not exist"); }
+#endif
+
 /* ST1: the call the game makes. */
 static void st_game_call(void)
 {
@@ -278,6 +329,7 @@ static void st_game_call(void)
 	st_scene(1280, 720, 9);
 	ST_CHECK(st_save("SaveData\\Thumb0000.qnt", 124) == 1, "the second SaveThumbnail did not return true");
 	st_expect("Thumb0000.qnt", st_scene_px, 1280, 720, 124, 69, "ST1 again");
+	st_perf_wiring();
 	st_remove_dir();
 }
 

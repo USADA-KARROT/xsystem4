@@ -33,6 +33,7 @@
 #include "system4/utfsjis.h"
 
 #include "msgskip.h"
+#include "perf_trace.h"
 #include "vm.h"
 #include "xsystem4.h"
 
@@ -278,6 +279,16 @@ static bool msk_write_file(const char *path, uint8_t *data, size_t size)
 #endif
 }
 
+/* The time it takes goes to the opt-in diagnostics (perf_trace.h). */
+static bool msk_write_file_timed(const char *path, uint8_t *data, size_t size)
+{
+	uint64_t start = perf_trace_on() ? perf_trace_now() : 0;
+	bool ok = msk_write_file(path, data, size);
+	if (start)
+		perf_trace_file_write(path, perf_trace_now() - start);
+	return ok;
+}
+
 static uint8_t *msk_put_int(uint8_t *p, int32_t v)
 {
 	LittleEndian_putDW(p, 0, v);
@@ -323,7 +334,7 @@ static bool msk_save(void)
 	}
 	assert(p == buf + size);
 
-	bool ok = msk_write_file(save_path, buf, size);
+	bool ok = msk_write_file_timed(save_path, buf, size);
 	free(buf);
 	if (ok)
 		NOTICE("MsgSkip: saved %d of %d messages read (%s)", msgskip_count(), nr_flags, MSK_FILE_NAME);

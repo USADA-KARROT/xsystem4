@@ -236,7 +236,7 @@ static int64_t wp_monotonic_ms(void)
 	if (clock_gettime(CLOCK_MONOTONIC, &t)) return -1;
 	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
-static void wp_present_spawn(void)
+static void wp_spawn_helper_mode(const char *mode)
 {
 	wp_clean_test_environment();
 	char exe[PATH_MAX], real[PATH_MAX], fd_text[32];
@@ -264,7 +264,7 @@ static void wp_present_spawn(void)
 	}
 	snprintf(fd_text, sizeof fd_text, "%d", fd[1]);
 	if (setenv("WP_READY_FD", fd_text, 1)) xc_env_fail("cannot set readiness fd");
-	char *args[] = { real, ain->ain_path, "window-present-helper", NULL };
+	char *args[] = { real, ain->ain_path, (char *)mode, NULL };
 	pid_t pid = 0;
 	fflush(NULL);
 	/* Block cleanup signals across spawn and PID publication. The helper is
@@ -335,8 +335,10 @@ static void wp_present_spawn(void)
 		 "render helper failed after control: %s%s, reaped=%d status=%d", failure ? failure : "",
 		 timed_out ? " deadline" : "", reaped, status);
 }
+static void wp_present_spawn(void) { wp_spawn_helper_mode("window-present-helper"); }
+#include "window_host_fixture.inc"
 static int test_window_present(void)
 {
-	static const struct xc_case cases[] = { { "WP-PRESENT", wp_present_spawn } };
-	return xc_run("WINDOW-PRESENT", cases, 1, 60);
+	static const struct xc_case cases[] = { { "WP-PRESENT", wp_present_spawn }, { "WP-HOST-NOTICES", wp_host_spawn } };
+	return xc_run("WINDOW-PRESENT", cases, 2, 60);
 }

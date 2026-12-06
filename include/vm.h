@@ -137,6 +137,8 @@ enum string_format_type {
 struct string *string_format(struct string *fmt, union vm_value arg, enum string_format_type type);
 
 void vm_stack_trace(void);
+/* The call stack's function numbers, innermost first, at most max. */
+int vm_call_stack_fnos(int *out, int max);
 _Noreturn void _vm_error(const char *fmt, ...);
 _Noreturn void vm_exit(int code);
 _Noreturn void vm_reset(void);

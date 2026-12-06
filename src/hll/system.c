@@ -19,6 +19,7 @@
 #include "input.h"
 #include "msgskip.h"
 #include "parts.h"
+#include "perf_trace.h"
 #include "savedata.h"
 #include "serialize_struct.h"
 #include "gfx/gfx.h"
@@ -591,6 +592,7 @@ static bool system_DeleteSaveFile(struct string *fileName)
 {
 	char *path = savedir_path(fileName->text);
 	int result = remove(path);
+	save_delete_trace("system.DeleteSaveFile", path, result == 0);
 	free(path);
 	return result == 0;
 }
@@ -601,6 +603,8 @@ static bool system_CopySaveFile(struct string *dest, struct string *src)
 	char *src_path = savedir_path(src->text);
 	char *dest_path = savedir_path(dest->text);
 	bool ok = false;
+	// The copy goes to the opt-in diagnostics as a file write (perf_trace.h).
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 
 	FILE *fin = fopen(src_path, "rb");
 	if (!fin) {
@@ -631,6 +635,8 @@ static bool system_CopySaveFile(struct string *dest, struct string *src)
 	ok = true;
 
 cleanup:
+	if (perf_start)
+		perf_trace_file_write(dest_path, perf_trace_now() - perf_start);
 	free(src_path);
 	free(dest_path);
 	return ok;

@@ -44,6 +44,7 @@
 #include "gfx/font.h"
 #include "input.h"
 #include "parts.h"
+#include "perf_trace.h"
 #include "savedata.h"
 #include "serialize_struct.h"
 #include "vm.h"
@@ -3958,7 +3959,14 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 	case CALLHLL: {
 		int hll_arg2 = (ain->version >= 11) ? get_argument(2) : -1;
 		int hll_lib = get_argument(0), hll_fn = get_argument(1);
-		hll_call(hll_lib, hll_fn, hll_arg2);
+		if (unlikely(perf_trace_state > 0)) {
+			// Opt-in diagnostics (perf_trace.h): slow library calls.
+			uint64_t perf_start = perf_trace_now();
+			hll_call(hll_lib, hll_fn, hll_arg2);
+			perf_trace_hll(hll_lib, hll_fn, perf_trace_now() - perf_start);
+		} else {
+			hll_call(hll_lib, hll_fn, hll_arg2);
+		}
 		// Check for pending ResumeLoad (deferred from system.ResumeLoad HLL).
 		// vm_load_image replaces the entire VM state; must be called AFTER
 		// hll_call completes its write-back and cleanup.
@@ -4029,6 +4037,8 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 			echo_message(msg_idx);
 		if (unlikely(input_state_on))
 			input_state_message(msg_idx);
+		if (unlikely(perf_trace_state > 0))
+			perf_trace_message(msg_idx);
 		if (ain->msgf <= 0) {
 			// v14 (Dohna Dohna CN): the AIN header declares msgf=0, but
 			// the game ships the standard handler as a plain function
@@ -6814,6 +6824,14 @@ void vm_stack_trace(void)
 		uint32_t addr = (i == call_stack_ptr - 1) ? instr_ptr : call_stack[i+1].call_address;
 		sys_warning("\t0x%08x in %s\n", addr, display_sjis0(f->name));
 	}
+}
+
+int vm_call_stack_fnos(int *out, int max)
+{
+	int n = 0;
+	for (int i = call_stack_ptr - 1; i >= 0 && n < max; i--)
+		out[n++] = call_stack[i].fno;
+	return n;
 }
 
 /* Helper: return current top function name for debugging from HLL code */

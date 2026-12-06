@@ -35,6 +35,7 @@
 #include "gfx/host.h"
 #include "icon.h"
 #include "input.h"
+#include "perf_trace.h"
 #include "xsystem4.h"
 #include "vm.h"
 
@@ -500,12 +501,149 @@ static bool window_fullscreen_mode(SDL_DisplayMode *selected)
 	return false;
 }
 
+/* The system's own full screen (v14, macOS). The window's green button, the
+ * View menu or Ctrl+Cmd+F put the window in a fullscreen Space without SDL:
+ * SDL 2.32.10 keeps its window flags without a fullscreen bit, so
+ * gfx_is_fullscreen (IsFullScreen) is false and the config page shows
+ * "window". Asking exclusive fullscreen then (ratio "standard") is not
+ * possible: SDL does not take the Space path for it and clears the window's
+ * fullscreen style directly, and AppKit throws an exception for a style
+ * cleared outside a fullscreen transition, which ends the game.
+ *
+ * So the port treats the user's own Space as the desktop fullscreen of the
+ * "fixed" ratio, whatever ratio is stored:
+ *  - Adopt: once the native window is in a Space and settled while SDL's
+ *    flags have no fullscreen bit, ask SDL for desktop fullscreen. SDL finds
+ *    the window already in the Space and changes only its flags; the native
+ *    window does not move. From then on IsFullScreen is true, and "window",
+ *    "standard" and F11 go through SDL's own desktop fullscreen paths (SDL
+ *    leaves the Space first, waiting for it, before exclusive fullscreen).
+ *    SDL took the Space's frame as the windowed rect meanwhile; give it back
+ *    the rect from before the Space, so leaving exclusive fullscreen later
+ *    returns to that size (in fullscreen these two calls only store it).
+ *  - Sync back: when the user leaves a desktop fullscreen Space the same
+ *    way (also the game's own), SDL keeps the desktop bit; clear it, already
+ *    while the exit animates. SDL then waits for the exit (a few hundred ms)
+ *    and changes only its flags. Left alone, SDL 2.32.10 itself tries to put
+ *    a window with the desktop bit back into its Space after such an exit,
+ *    pumping events for about 14 s in its wait loop (the public head froze
+ *    that long, and the window may end up in the Space again).
+ * Requests while a native transition animates are refused in
+ * gfx_set_fullscreen.
+ *
+ * When: between two frames (gfx_sync_system_full_screen, from
+ * SystemService.UpdateView), and first thing in each request of the game's
+ * own (fullscreen, window, ratio, F11, window reset). Never from the event
+ * pump: HLLs pump events in the middle of a frame, and the config page sets
+ * its window/full boxes from IsFullScreen when a frame begins and asks
+ * for the box's state when it ends; IsFullScreen changing between the two
+ * makes it ask to leave the Space just adopted (or, after the user left it,
+ * to enter fullscreen again, exclusive with ratio standard). */
+/* SDL ticks when a native transition was last seen going on (an event pump,
+ * a refused request), or when a call that SDL made wait for one returned; 0
+ * never. An F11 key event stamped before then is refused even when the game
+ * handles it after the transition (the frame end follows the user's exit and
+ * waits for it while SDL's wait loop takes the key; toggling then would enter
+ * fullscreen again). The stamp is when SDL took the key from the system (its
+ * event pump), not when it was pressed. So around a long frame that spans
+ * the end of a transition, one F11 can be refused although it came after the
+ * end (the pump that takes it still sees the transition), or let through
+ * although it came before (taken after the Did notice). */
+static uint32_t native_transition_seen;
+
+static void native_transition_note(void)
+{
+	native_transition_seen = SDL_GetTicks();
+	if (!native_transition_seen)
+		native_transition_seen = 1;
+}
+
+static void window_sync_native_space(void)
+{
+	static bool warned;
+	bool in_space;
+	if (!window_settings_active() || !sdl.window || !gfx_host_space_state(sdl.window, &in_space))
+		return;
+	uint32_t flags = SDL_GetWindowFlags(sdl.window);
+	uint32_t target;
+	if (in_space && !(flags & SDL_WINDOW_FULLSCREEN))
+		target = SDL_WINDOW_FULLSCREEN_DESKTOP;
+	else if (!in_space && (flags & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP)
+		target = 0;
+	else
+		return;
+	bool waits = gfx_host_native_transition(sdl.window);
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
+	int result = SDL_SetWindowFullscreen(sdl.window, target);
+	gfx_host_fullscreen_call_finished(sdl.window);
+	if (waits)
+		native_transition_note();
+	if (perf_start)
+		perf_trace_slow_call("follow-system-full-screen", target, result, perf_trace_now() - perf_start);
+	if (result < 0) {
+		if (!warned)
+			WARNING("Cannot follow the system full screen: %s", SDL_GetError());
+		warned = true;
+		return;
+	}
+	/* Taken only once adopted: a failed attempt keeps it for the next. */
+	SDL_Rect windowed;
+	bool have_windowed = target && gfx_host_take_space_windowed(sdl.window, &windowed);
+	if (have_windowed && windowed.w > 0 && windowed.h > 0) {
+		SDL_SetWindowSize(sdl.window, windowed.w, windowed.h);
+		SDL_SetWindowPosition(sdl.window, windowed.x, windowed.y);
+	}
+}
+
+void gfx_sync_system_full_screen(void)
+{
+	window_sync_native_space();
+}
+
+/* After window_sync_native_space: the native window is still in a Space SDL
+ * does not know (adopting it failed). A request that goes on from here takes
+ * the path that ends as described above (exclusive), or resizes the window
+ * inside the Space (the window reset); refuse it. Warn once until a request
+ * passes this check again. */
+static bool window_refuse_unadopted_space(void)
+{
+	static bool warned;
+	bool in_space;
+	if (!gfx_host_space_state(sdl.window, &in_space) || !in_space ||
+			(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN)) {
+		warned = false;
+		return false;
+	}
+	if (!warned)
+		WARNING("Window change refused: the window is in the system full screen and could not follow it");
+	warned = true;
+	return true;
+}
+
 bool gfx_set_fullscreen(bool enable)
 {
+	static bool refusal_warned;
 	uint32_t flags = enable ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
 	bool v14 = window_settings_active();
 	if (v14 && !sdl.window)
 		return false;
+	if (v14) {
+		/* During the user's own transition SDL's flags and AppKit's state
+		 * disagree, and an exclusive request ends as above. Refuse every
+		 * request; the config page sets its boxes from IsFullScreen each
+		 * frame, so it does not ask again. Warn once per transition. */
+		if (gfx_host_native_transition(sdl.window)) {
+			native_transition_note();
+			if (!refusal_warned)
+				WARNING("Full screen change refused: the window is entering or leaving the system full screen");
+			refusal_warned = true;
+			return false;
+		}
+		refusal_warned = false;
+		window_sync_native_space();
+		if (window_refuse_unadopted_space())
+			return false;
+	}
 	if (v14 && enable) {
 		/* A newer fullscreen request supersedes an unfinished window reset. */
 		window_reset_pending = window_reset_wait_restore = false;
@@ -529,9 +667,12 @@ bool gfx_set_fullscreen(bool enable)
 					SDL_WINDOWPOS_CENTERED_DISPLAY(0));
 		}
 	}
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	int result = SDL_SetWindowFullscreen(sdl.window, flags);
 	if (v14)
 		gfx_host_fullscreen_call_finished(sdl.window);
+	if (perf_start)
+		perf_trace_slow_call("set-full-screen", flags, result, perf_trace_now() - perf_start);
 	if (result < 0) {
 		WARNING("Failed to set fullscreen mode: %s", SDL_GetError());
 		if (v14 && fullscreen_moved_window && !gfx_is_fullscreen()) {
@@ -563,6 +704,8 @@ void gfx_set_window_settings(bool aspect, int scaling)
 	bool aspect_changed = aspect != window_aspect;
 	window_aspect = aspect;
 	window_scaling = scaling;
+	if (aspect_changed)
+		window_sync_native_space();
 	if (aspect_changed && sdl.window && gfx_is_fullscreen()) {
 		/* The native setter (0x4c1520) stores the new value first and
 		 * ignores whether leaving and re-entering fullscreen succeed; it
@@ -598,6 +741,11 @@ bool gfx_init_main_window_pos_size(void)
 	if (!window_settings_active() || !sdl.window)
 		return true;
 	window_reset_pending = window_reset_wait_restore = false;
+	/* In the user's own Space, leave it as from any desktop fullscreen
+	 * instead of resizing the window inside the Space. */
+	window_sync_native_space();
+	if (window_refuse_unadopted_space())
+		return true;
 	if (SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED) {
 		SDL_RestoreWindow(sdl.window);
 		if (SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED) {
@@ -624,6 +772,8 @@ void gfx_flush_window_events(void)
 		window_reset_pending = window_reset_wait_restore = false;
 		return;
 	}
+	if (gfx_host_native_transition(sdl.window))
+		native_transition_note();
 	if (SDL_HasEvent(SDL_WINDOWEVENT))
 		return;
 	if (window_reset_pending && window_reset_wait_restore) {
@@ -634,8 +784,15 @@ void gfx_flush_window_events(void)
 	if (window_reset_pending) {
 		if (gfx_host_transitioning(sdl.window))
 			return;
+		/* The user's own Space counts as fullscreen here as well: a reset
+		 * still waiting when the user entered one (the green button pressed
+		 * while it waited for a transition) is dropped like one waiting
+		 * when fullscreen was entered, never done inside the Space. This is
+		 * the event pump, so it does not adopt the Space (see above). */
+		bool in_space = false;
 		if (gfx_is_fullscreen() ||
-				(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED))
+				(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MINIMIZED) ||
+				(gfx_host_space_state(sdl.window, &in_space) && in_space))
 			window_reset_pending = false;
 		else
 			window_reset_geometry();
@@ -644,6 +801,26 @@ void gfx_flush_window_events(void)
 
 void gfx_toggle_fullscreen(void)
 {
+	gfx_toggle_fullscreen_at(0);
+}
+
+void gfx_toggle_fullscreen_at(uint32_t pressed_at)
+{
+	static bool late_warned;
+	/* Stamped before a native transition was last seen (native_transition_seen). */
+	if (window_settings_active() && sdl.window && pressed_at && native_transition_seen &&
+			(int32_t)(native_transition_seen - pressed_at) >= 0) {
+		if (!late_warned)
+			WARNING("F11 ignored: pressed while the window was entering or leaving the system full screen");
+		late_warned = true;
+		return;
+	}
+	late_warned = false;
+	/* F11 in the user's own Space leaves it (adopted first). During a native
+	 * transition gfx_set_fullscreen refuses it; following an exit first
+	 * would turn it into a request to enter again. */
+	if (!(window_settings_active() && sdl.window && gfx_host_native_transition(sdl.window)))
+		window_sync_native_space();
 	gfx_set_fullscreen(!gfx_is_fullscreen());
 }
 
@@ -706,7 +883,10 @@ void gfx_set_wait_vsync(bool wait)
 
 void gfx_flush(void)
 {
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	glFlush();
+	if (perf_start)
+		perf_trace_draw(perf_trace_now() - perf_start);
 }
 
 bool gfx_vsync_active(void)
@@ -817,6 +997,7 @@ static void gfx_stage2_perf_presented(uint64_t swap_start, uint64_t presented)
 	stage2_perf.total_swap += swap;
 	stage2_perf.max_interval = max(stage2_perf.max_interval, interval);
 	stage2_perf.max_swap = max(stage2_perf.max_swap, swap);
+	perf_trace_presented(interval, swap);
 	// Long intervals: more than 33 ms / 50 ms between two presents.
 	if (interval * 1000 > stage2_perf.frequency * 33)
 		stage2_perf.over33++;
@@ -835,14 +1016,18 @@ static void gfx_stage2_perf_presented(uint64_t swap_start, uint64_t presented)
 	// Nearest-rank p95; expose sample count if an unusually fast caller caps it.
 	unsigned p95 = (stage2_perf.samples * 95 + 99) / 100 - 1;
 	double ms_per_tick = 1000.0 / stage2_perf.frequency;
-	NOTICE("STAGE2_PERF t_ms=%llu window_ms=%.3f presents=%llu samples=%u avg_fps=%.3f p95_interval_ms=%.3f max_interval_ms=%.3f avg_swap_ms=%.3f p95_swap_ms=%.3f max_swap_ms=%.3f gt33=%u gt50=%u window_flags=0x%x vsync=%d",
+	// Input, wait and mode fields of the opt-in diagnostics (perf_trace.h).
+	char extra[512];
+	perf_trace_window_fields(extra, sizeof extra);
+	NOTICE("STAGE2_PERF t_ms=%llu window_ms=%.3f presents=%llu samples=%u avg_fps=%.3f p95_interval_ms=%.3f max_interval_ms=%.3f avg_swap_ms=%.3f p95_swap_ms=%.3f max_swap_ms=%.3f gt33=%u gt50=%u window_flags=0x%x vsync=%d%s",
 		(unsigned long long)SDL_GetTicks64(), elapsed * ms_per_tick,
 		(unsigned long long)stage2_perf.frames, stage2_perf.samples,
 		stage2_perf.frames * (double)stage2_perf.frequency / elapsed,
 		stage2_perf.intervals[p95] * ms_per_tick, stage2_perf.max_interval * ms_per_tick,
 		stage2_perf.total_swap * ms_per_tick / stage2_perf.frames,
 		stage2_perf.swaps[p95] * ms_per_tick, stage2_perf.max_swap * ms_per_tick,
-		stage2_perf.over33, stage2_perf.over50, SDL_GetWindowFlags(sdl.window), SDL_GL_GetSwapInterval());
+		stage2_perf.over33, stage2_perf.over50, SDL_GetWindowFlags(sdl.window), SDL_GL_GetSwapInterval(), extra);
+	perf_trace_window_end(gfx_host_occluded(sdl.window), gfx_host_native_transition(sdl.window));
 	stage2_perf.window_start = presented;
 	stage2_perf.frames = stage2_perf.total_swap = 0;
 	stage2_perf.max_interval = stage2_perf.max_swap = 0;
@@ -851,6 +1036,8 @@ static void gfx_stage2_perf_presented(uint64_t swap_start, uint64_t presented)
 
 void gfx_swap(void)
 {
+	// Drawing up to the swap counts for the opt-in split (perf_trace.h).
+	uint64_t perf_draw_start = perf_trace_on() ? perf_trace_now() : 0;
 	// Test facility: periodically dump the main surface when
 	// XSYS4_SCREENSHOT_DIR is set (framebuffer capture; unaffected by
 	// window occlusion). Used by the port's runtime gates.
@@ -985,6 +1172,8 @@ void gfx_swap(void)
 	}
 
 	uint64_t perf_swap_start = gfx_stage2_perf_begin_swap();
+	if (perf_draw_start && perf_swap_start)
+		perf_trace_draw(perf_swap_start - perf_draw_start);
 	SDL_GL_SwapWindow(sdl.window);
 	if (stage2_perf.enabled)
 		gfx_stage2_perf_presented(perf_swap_start, SDL_GetPerformanceCounter());
@@ -1251,7 +1440,10 @@ SDL_Color gfx_get_pixel(Texture *t, int x, int y)
 	GLuint fbo = gfx_set_framebuffer(GL_READ_FRAMEBUFFER, t, 0, 0, t->w, t->h);
 
 	uint8_t pixel[4];
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	if (perf_start)
+		perf_trace_read_pixels(perf_trace_now() - perf_start);
 
 	gfx_reset_framebuffer(GL_READ_FRAMEBUFFER, fbo);
 
@@ -1267,7 +1459,10 @@ void *gfx_get_pixels(Texture *t)
 {
 	GLuint fbo = gfx_set_framebuffer(GL_READ_FRAMEBUFFER, t, 0, 0, t->w, t->h);
 	void *pixels = xmalloc(t->w * t->h * 4);
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	glReadPixels(0, 0, t->w, t->h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	if (perf_start)
+		perf_trace_read_pixels(perf_trace_now() - perf_start);
 	gfx_reset_framebuffer(GL_READ_FRAMEBUFFER, fbo);
 	return pixels;
 }

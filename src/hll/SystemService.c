@@ -133,6 +133,9 @@ static bool SystemService_UpdateView(void)
 
 	frame_pacing_update_view();
 	handle_events();
+	// Between two frames: the config page sets its boxes from IsFullScreen at
+	// the start of a frame and acts on them at its end (video.c).
+	gfx_sync_system_full_screen();
 	screensaver_update();
 	sprite_call_plugins();
 	bool advanced = frame_pacing_take_parts_updated();

@@ -33,6 +33,7 @@
 #include "gfx/font.h"
 #include "sact.h"
 #include "vm/page.h"
+#include "perf_trace.h"
 #include "xsystem4.h"
 #include "sact.h"
 #include "AnteaterADVEngine.h"
@@ -928,6 +929,7 @@ static bool read_message_skipping = false;
 void StoatSpriteEngine_SYSTEM_SetReadMessageSkipping(bool on)
 {
 	read_message_skipping = !!on;
+	perf_trace_read_skip(read_message_skipping);
 }
 
 

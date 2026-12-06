@@ -9,6 +9,7 @@
 
 #include "frame_pacing.h"
 #include "gfx/gfx.h"
+#include "perf_trace.h"
 #include "sact.h"
 
 /* UpdateView stops presenting after this long without a call (a game that
@@ -43,7 +44,7 @@ static void sleep_ns(uint64_t ns)
 	nanosleep(&ts, NULL);
 }
 
-void frame_pacing_sleep(uint32_t ms)
+static void frame_pacing_sleep_untimed(uint32_t ms)
 {
 	if (!ms) {
 		SDL_Delay(0);
@@ -64,6 +65,15 @@ void frame_pacing_sleep(uint32_t ms)
 		else
 			sleep_ns(200000ull);
 	}
+}
+
+/* The asked and the actual sleep go to the opt-in split (perf_trace.h). */
+void frame_pacing_sleep(uint32_t ms)
+{
+	uint64_t start = perf_trace_on() ? perf_trace_now() : 0;
+	frame_pacing_sleep_untimed(ms);
+	if (start)
+		perf_trace_sleep(ms, perf_trace_now() - start);
 }
 
 int frame_pacing_limiter_step(float *carry, uint32_t elapsed_ms)

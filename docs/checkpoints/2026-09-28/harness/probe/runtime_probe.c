@@ -371,6 +371,7 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"window-policy"))return test_window_policy();
     if(!strcmp(argv[2],"window-present"))return test_window_present();
     if(!strcmp(argv[2],"window-present-helper"))return wp_present_helper();
+    if(!strcmp(argv[2],"window-host-helper"))return wp_host_helper();
     if(!strcmp(argv[2],"drag-flag"))return test_drag_flag();
     if(!strcmp(argv[2],"array-struct-copy"))return test_array_struct_copy();
     if(!strcmp(argv[2],"array-enum-member"))return test_array_enum_member();

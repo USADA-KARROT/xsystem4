@@ -49,6 +49,7 @@
 #include "system4/savefile.h"
 #include "system4/string.h"
 
+#include "perf_trace.h"
 #include "serialize_struct.h"
 #include "vm.h"
 #include "vm/heap.h"
@@ -401,6 +402,16 @@ static bool ss_write_container(const char *path, const char *label, const uint8_
 	return ok;
 }
 
+/* The time it takes goes to the opt-in diagnostics (perf_trace.h). */
+static bool ss_write_container_timed(const char *path, const char *label, const uint8_t *raw, size_t len)
+{
+	uint64_t start = perf_trace_on() ? perf_trace_now() : 0;
+	bool ok = ss_write_container(path, label, raw, len);
+	if (start)
+		perf_trace_file_write(path, perf_trace_now() - start);
+	return ok;
+}
+
 /* --- writer (0x65f160 / 0x660070 / 0x6605c0 / 0x660190) ------------------ */
 
 struct ss_wrec { int sd; int n; int32_t *idx; }; /* idx NULL: globals record, 0..n-1 */
@@ -693,7 +704,7 @@ bool ss_serialize_file(const char *path, const char *label, const int *roots, in
 	struct ss_bytes b = { 0 };
 	if (ok) {
 		w_assemble(&W, root_rec, n, &b);
-		ok = ss_write_container(path, label, b.p, b.n);
+		ok = ss_write_container_timed(path, label, b.p, b.n);
 		if (!ok)
 			snprintf(W.why, sizeof W.why, "write failed");
 	} else {
@@ -1456,7 +1467,7 @@ bool ss_write_comment_file(const char *path, const char *label, const char *byte
 		le32_store(b.p + hdr_off + 4 * 15, 1);
 		bb_i32(&b, (int32_t)len);
 		bb_put(&b, bytes, len);
-		ok = ss_write_container(path, label, b.p, b.n);
+		ok = ss_write_container_timed(path, label, b.p, b.n);
 		free(b.p);
 	}
 out:

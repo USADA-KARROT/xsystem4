@@ -38,6 +38,7 @@
 #include "input.h"
 #include "mixer.h"
 #include "msgskip.h"
+#include "perf_trace.h"
 #include "scene.h"
 #include "vm.h"
 #include "xsystem4.h"
@@ -2378,11 +2379,13 @@ static void handle_window_event(SDL_Event *e)
 		break;
 	case SDL_WINDOWEVENT_FOCUS_GAINED:
 		keyboard_focus = true;
+		perf_trace_focus(true);
 		// the v14 sound groups mute an inactive window (SetGlobalFocus)
 		mixer_set_window_focus(true);
 		break;
 	case SDL_WINDOWEVENT_FOCUS_LOST:
 		keyboard_focus = false;
+		perf_trace_focus(false);
 		mixer_set_window_focus(false);
 		break;
 	case SDL_WINDOWEVENT_MINIMIZED:
@@ -2575,7 +2578,10 @@ void handle_events(void)
 		quit_signals_watched = watch_quit_signals();
 
 	SDL_Event e;
+	// Event pumping time goes to the opt-in frame split (perf_trace.h).
+	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	while (SDL_PollEvent(&e)) {
+		perf_trace_event(&e);
 		switch (e.type) {
 		case SDL_QUIT:
 			close_requested();
@@ -2592,7 +2598,10 @@ void handle_events(void)
 			if (e.key.keysym.scancode == SDL_SCANCODE_F9) {
 				vm_stack_trace();
 			} else if (e.key.keysym.scancode == SDL_SCANCODE_F11) {
-				gfx_toggle_fullscreen();
+				// Once per press: a held F11 would toggle with every
+				// auto-repeat.
+				if (!e.key.repeat)
+					gfx_toggle_fullscreen_at(e.key.timestamp);
 			} else if (e.key.keysym.scancode == SDL_SCANCODE_S) {
 				if (e.key.keysym.mod & (KMOD_LALT | KMOD_RALT)) {
 					screenshot_save();
@@ -2724,6 +2733,8 @@ void handle_events(void)
 		}
 	}
 	gfx_flush_window_events();
+	if (perf_start)
+		perf_trace_pump(perf_trace_now() - perf_start);
 	if (dbg_dap)
 		dbg_dap_handle_messages();
 	if (mouse_cursor_v14())
