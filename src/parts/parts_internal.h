@@ -143,6 +143,15 @@ struct parts_cg {
 	struct string *name;
 };
 
+/* The global settings a text's glyphs depend on (text.c). */
+struct parts_text_env {
+	const void *font[2];
+	const char *fnl_path;
+	float text_x_scale;
+	int version;
+	bool cn_gdi, gb18030, advance_edges;
+};
+
 struct parts_text {
 	struct parts_common common;
 	unsigned nr_lines;
@@ -150,6 +159,12 @@ struct parts_text {
 	int line_space;
 	struct { float x; int y; } cursor;
 	struct text_style ts;
+	// What PE_SetText laid the lines out from, so that it can keep them
+	// when it is given the same again (text.c). NULL unless the lines are
+	// PE_SetText's own layout of set_text with set_ts and set_env.
+	struct string *set_text;
+	struct text_style set_ts;
+	struct parts_text_env set_env;
 };
 
 struct parts_animation {

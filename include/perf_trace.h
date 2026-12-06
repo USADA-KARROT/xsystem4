@@ -60,6 +60,9 @@ void perf_trace_read_pixels(uint64_t ticks);
 void perf_trace_message(int msg);
 /* The script's read-message skipping flag, set every frame. */
 void perf_trace_read_skip(bool on);
+/* PE_SetText: a text set; kept: the state showed that text already and
+ * was not laid out again. Counted per 5 s window. */
+void perf_trace_set_text(bool kept);
 
 /* One present: interval since the previous one and the swap's own time. */
 void perf_trace_presented(uint64_t interval, uint64_t swap);

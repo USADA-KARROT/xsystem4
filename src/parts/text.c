@@ -15,6 +15,7 @@
  */
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "system4.h"
@@ -22,9 +23,12 @@
 #include "system4/string.h"
 #include "system4/utfsjis.h"
 
+#include "perf_trace.h"
 #include "vm.h"
 #include "xsystem4.h"
 #include "parts_internal.h"
+
+extern struct font *font_ttf[2];
 
 static int extract_multibyte_char(const char *src, char *dst)
 {
@@ -204,19 +208,21 @@ void parts_text_extent(struct parts_text *t, int *w, int *h)
 	*h = height;
 }
 
-void parts_text_append(struct parts *parts, struct parts_text *t, struct string *text)
+// The lines are no longer PE_SetText's own layout (PE_SetText, below).
+static void parts_text_forget(struct parts_text *t)
 {
-	bool grid = parts_text_v14_grid(parts, t);
-	if (!t->nr_lines) {
-		t->lines = xcalloc(1, sizeof(struct parts_text_line));
-		t->nr_lines = 1;
+	if (t->set_text) {
+		free_string(t->set_text);
+		t->set_text = NULL;
 	}
+}
 
-	const char *msgp = text->text;
-	while (*msgp) {
-		msgp = parts_text_append_char(t, msgp, grid);
-	}
-
+/*
+ * What a text's lines give the state each time they are made or set:
+ * its size, origin offset and hit box, and a layout box above told.
+ */
+static void parts_text_set_size(struct parts *parts, struct parts_text *t, bool grid)
+{
 	if (grid) {
 		// The state reports that extent (0x5bf8c0, 0x5bf910), and its origin
 		// offset and hit box are taken from it (0x5bf2c0, 0x5bf7d0): also
@@ -249,6 +255,23 @@ void parts_text_append(struct parts *parts, struct parts_text *t, struct string 
 	parts_set_dims(parts, &t->common, width, height);
 }
 
+void parts_text_append(struct parts *parts, struct parts_text *t, struct string *text)
+{
+	bool grid = parts_text_v14_grid(parts, t);
+	parts_text_forget(t);
+	if (!t->nr_lines) {
+		t->lines = xcalloc(1, sizeof(struct parts_text_line));
+		t->nr_lines = 1;
+	}
+
+	const char *msgp = text->text;
+	while (*msgp) {
+		msgp = parts_text_append_char(t, msgp, grid);
+	}
+
+	parts_text_set_size(parts, t, grid);
+}
+
 void parts_text_free(struct parts_text *t)
 {
 	gfx_delete_texture(&t->common.texture);
@@ -260,6 +283,7 @@ void parts_text_free(struct parts_text *t)
 		free(line->chars);
 	}
 	free(t->lines);
+	parts_text_forget(t);
 }
 
 static void parts_text_rerender(struct parts *parts, struct parts_text *t)
@@ -285,14 +309,114 @@ static void parts_text_clear(struct parts *parts, int state)
 	text->cursor.y = 0;
 }
 
+/*
+ * XSYS4_NO_TEXT_REUSE (set to anything but "" and "0"): PE_SetText lays out
+ * every text it is given, also the one a state already shows. Read at the
+ * first text set.
+ */
+static bool parts_text_reuse(void)
+{
+	static int reuse = -1;
+	if (reuse < 0) {
+		const char *value = getenv("XSYS4_NO_TEXT_REUSE");
+		reuse = !(value && *value && strcmp(value, "0"));
+		if (!reuse)
+			WARNING("XSYS4_NO_TEXT_REUSE: every text set is laid out again");
+	}
+	return reuse;
+}
+
+static void parts_text_env_get(struct parts_text_env *env)
+{
+	*env = (struct parts_text_env) {
+		.font = { font_ttf[0], font_ttf[1] },
+		.fnl_path = config.fnl_path,
+		.text_x_scale = config.text_x_scale,
+		.version = ain->version,
+		.cn_gdi = gfx_text_cn_gdi(),
+		.gb18030 = ain_is_gb18030,
+		.advance_edges = gfx_text_advance_edges,
+	};
+}
+
+static bool parts_text_env_same(const struct parts_text_env *a, const struct parts_text_env *b)
+{
+	return a->font[0] == b->font[0] && a->font[1] == b->font[1] && a->fnl_path == b->fnl_path
+		&& a->text_x_scale == b->text_x_scale && a->version == b->version
+		&& a->cn_gdi == b->cn_gdi && a->gb18030 == b->gb18030
+		&& a->advance_edges == b->advance_edges;
+}
+
+static bool sdl_color_same(SDL_Color a, SDL_Color b)
+{
+	return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static bool text_style_same(const struct text_style *a, const struct text_style *b)
+{
+	return a->face == b->face && a->size == b->size && a->bold_width == b->bold_width
+		&& a->weight == b->weight && a->bold_weight == b->bold_weight
+		&& a->edge_left == b->edge_left && a->edge_up == b->edge_up
+		&& a->edge_right == b->edge_right && a->edge_down == b->edge_down
+		&& sdl_color_same(a->color, b->color) && sdl_color_same(a->edge_color, b->edge_color)
+		&& a->scale_x == b->scale_x && a->space_scale_x == b->space_scale_x
+		&& a->font_spacing == b->font_spacing && a->font_size == b->font_size;
+}
+
+/*
+ * PE_SetText given the text a state shows: the scripts of some v14 screens set
+ * the same texts every frame, and a layout makes a new texture for each
+ * character. The lines are kept when PE_SetText laid them out itself from the
+ * same bytes, with the same style and global settings: a new layout would make
+ * the same lines and textures. Anything else that makes or frees the lines
+ * (AddPartsText, a style setter's new layout, a save loaded, the state reset or
+ * freed) clears set_text (parts_text_append, parts_text_free), and the next
+ * text is laid out; code that changes the lines or textures in place must clear
+ * it too (parts_text_forget). What PE_SetText does besides the lines is done as
+ * after a layout: the cursor, and what the size gives (parts_text_set_size).
+ *
+ * Nothing of this has a time of its own. Parts_SetTextShowTime (letters
+ * shown one by one) is not implemented; when it is, see whether setting the
+ * same text again starts the letters over, and keep that here.
+ */
+static bool parts_text_keep(struct parts *parts, int state, struct string *text)
+{
+	if (!parts_text_reuse() || parts->states[state].type != PARTS_TEXT)
+		return false;
+	struct parts_text *t = &parts->states[state].text;
+	if (!t->set_text || t->set_text->size != text->size
+			|| memcmp(t->set_text->text, text->text, text->size)
+			|| !text_style_same(&t->ts, &t->set_ts))
+		return false;
+	struct parts_text_env env;
+	parts_text_env_get(&env);
+	if (!parts_text_env_same(&env, &t->set_env))
+		return false;
+	t->cursor.x = 0;
+	t->cursor.y = 0;
+	parts_text_set_size(parts, t, parts_text_v14_grid(parts, t));
+	return true;
+}
+
 bool PE_SetText(int parts_no, struct string *text, int state)
 {
 	if (!parts_state_valid(--state))
 		return false;
 
 	struct parts *parts = parts_get(parts_no);
+	bool kept = parts_text_keep(parts, state, text);
+	if (perf_trace_on())
+		perf_trace_set_text(kept);
+	if (kept)
+		return true;
 	parts_text_clear(parts, state);
-	parts_text_append(parts, parts_get_text(parts, state), text);
+	struct parts_text *t = parts_get_text(parts, state);
+	parts_text_append(parts, t, text);
+	if (parts_text_reuse()) {
+		t->set_text = string_dup(text);
+		t->set_ts = t->ts;
+		parts_text_env_get(&t->set_env);
+	}
 	return true;
 }
 

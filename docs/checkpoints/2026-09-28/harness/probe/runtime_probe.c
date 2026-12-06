@@ -203,6 +203,7 @@ static void init_probe(const char *path) {
 #include "key_consumer_fixture.inc"
 #include "forked_cases.inc"
 #include "save_text_lines_fixture.inc"
+#include "text_reuse_fixture.inc"
 #include "movie_audio_length_fixture.inc"
 #include "parts_leaks_fixture.inc"
 #include "math_inverse_fixture.inc"
@@ -354,6 +355,7 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"key-scrollbar"))return test_key_scrollbar();
     if(!strcmp(argv[2],"key-consumer"))return test_key_consumer();
     if(!strcmp(argv[2],"save-text-lines"))return test_save_text_lines();
+    if(!strcmp(argv[2],"text-reuse"))return test_text_reuse();
     if(!strcmp(argv[2],"movie-audio-length"))return test_movie_audio_length();
     if(!strcmp(argv[2],"parts-leaks"))return test_parts_leaks();
     if(!strcmp(argv[2],"math-inverse-trig"))return test_math_inverse_trig();

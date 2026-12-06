@@ -32,6 +32,10 @@
  * stack. Their times are the sum of the intervals between presents (the
  * frame clock), which is the wall clock at each present.
  *
+ * The STAGE2_SPLIT line ends with the texts set through PE_SetText in the
+ * window, by a script or by the engine (set_text), and how many of them a
+ * state already showed, so that they were not laid out again (set_text_kept).
+ *
  * SAVE_DELETE (save_delete_trace) is not part of it: printed always.
  */
 
@@ -85,6 +89,7 @@ static struct {
 	unsigned focus_gained, focus_lost;
 	unsigned read_pixels;
 	uint64_t read_pixels_ticks;
+	unsigned set_text, set_text_kept;
 } win;
 
 /* What the detectors follow between presents. clock: the frame clock (sum
@@ -182,6 +187,15 @@ void perf_trace_read_pixels(uint64_t ticks)
 		return;
 	win.read_pixels++;
 	win.read_pixels_ticks += ticks;
+}
+
+void perf_trace_set_text(bool kept)
+{
+	if (!perf_trace_on())
+		return;
+	win.set_text++;
+	if (kept)
+		win.set_text_kept++;
 }
 
 void perf_trace_file_write(const char *path, uint64_t ticks)
@@ -514,10 +528,10 @@ void perf_trace_window_end(bool occluded, bool transition)
 	part(draw, sizeof draw, win.draw, n);
 	part(slept, sizeof slept, win.sleep, n);
 	part(swap, sizeof swap, win.swap, n);
-	NOTICE("STAGE2_SPLIT t_ms=%llu frames=%u script_ms=%s pump_ms=%s draw_ms=%s sleep_ms=%s sleep_asked_avg_ms=%.2f oversleep_max_ms=%.2f swap_ms=%s long=%u writes=%u pumps=%u occluded=%d transition=%d",
+	NOTICE("STAGE2_SPLIT t_ms=%llu frames=%u script_ms=%s pump_ms=%s draw_ms=%s sleep_ms=%s sleep_asked_avg_ms=%.2f oversleep_max_ms=%.2f swap_ms=%s long=%u writes=%u pumps=%u occluded=%d transition=%d set_text=%u set_text_kept=%u",
 			(unsigned long long)SDL_GetTicks64(), n, script, pump, draw, slept,
 			n ? (double)win.sleep_requested_ms / n : 0.0, ms(win.oversleep_max), swap,
-			win.long_frames, win.writes, win.pumps, occluded, transition);
+			win.long_frames, win.writes, win.pumps, occluded, transition, win.set_text, win.set_text_kept);
 	memset(&win, 0, sizeof win);
 }
 
