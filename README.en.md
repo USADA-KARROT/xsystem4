@@ -12,13 +12,13 @@ There is no prebuilt executable at the moment; you need to build from source you
 
 ## Where things stand
 
-Updated 2026-12-06.
+Updated 2026-12-07.
 
 | Item | Status |
 |---|---|
 | Main story | In-game day 89 (see the note below the table) |
-| Automated tests | 164 test modes, each run under two string-encoding configurations; 9 fixed automated play routes; 3 audio/video sync measurements of the opening movie |
-| Latest fix | With the fullscreen aspect ratio set to "standard", switching full screen on the settings screen after entering full screen with the window's green button used to quit the game; it no longer does (2026-12-06) |
+| Automated tests | 165 test modes, each run under two string-encoding configurations; 9 fixed automated play routes; 3 audio/video sync measurements of the opening movie |
+| Latest fix | While the Window page of the settings screen was open, the frame rate used to drop to about 46 frames per second; it is now about 58.8, like the other pages (2026-12-07) |
 | Verified platform | Apple Silicon macOS only |
 
 Main story: up to day 73 the game was played by a person; after that, an automated playthrough (a test program that reads the screen and sends input, not a human) took over from a copy of the day-73 save and has now reached day 89. The automated playthrough uses a build with an added test input switch, and it ran before the 2026-11-29 recovery-item fix. That switch (for automated tests only, off by default) entered this fork with a commit dated 2026-11-30; the automated playthrough used a version from before that commit. No progress-blocking issues have been found up to day 89 (an observation so far, not a guarantee).
@@ -29,6 +29,7 @@ The full story, numbers and evidence behind each fix are kept off this page. See
 
 Described as a player would see them. Dates are code commit dates. The "Checked" note at the end of each item says how it was verified: "on device (automated playthrough)" means the automated playthrough actually hit it in the game; "on device (automated test)" means fixed automated input, or a situation where the problem was deliberately provoked; "program-level tests only" means it was not checked on the game screen; "speaker output not heard" means we only measured that the sound engine received and played the sound; nobody listened.
 
+- **2026-12-07**  While the Window page of the settings screen is open: the frame rate used to drop to about 46 frames per second (usually about 59); it is now about 58.8, like the other pages, and screenshots of the settings screen match those taken with the fix switched off (apart from moving parts). Checked: on device (automated test); not checked while choices appear in the game. ([Research](docs/checkpoints/2026-09-28/research/text-reuse/README.md))
 - **2026-12-06**  After entering full screen with the green button at the top left of the window (or a gesture), switching full screen on the settings screen with the fullscreen aspect ratio set to "standard" used to quit the game (a problem brought in by the 2026-11-30 version); the game now follows the system's full screen and no longer quits. Leaving a full screen the game entered itself with the green button used to be able to freeze the game for more than ten seconds; it no longer does. Holding F11 down toggles only once. Checked: on device (automated test); holding F11: program-level tests only. ([Research](docs/checkpoints/2026-09-28/research/system-fullscreen/README.md))
 - **2026-11-30**  The fullscreen aspect ratio, the scaling filter and resetting the window to its initial position and size, on the Window page of the settings screen: they used to be remembered without any effect; they now take effect (mostly the way the original does it; known differences are on the research page; a window of the default size looks the same as before). In this version, after entering full screen with the green button, switching full screen on the settings screen with the aspect ratio set to "standard" quit the game; fixed on 2026-12-06. Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/window-settings/README.md))
 - **2026-11-29**  Using a recovery item (HP, MP or VP) on an ally in battle: it used to use up the item without restoring anything; it now restores the value. Checked: on device (automated playthrough); revival items: program-level tests only. ([Research](docs/checkpoints/2026-09-28/research/struct-assign-share/README.md))
@@ -38,7 +39,6 @@ Described as a player would see them. Dates are code commit dates. The "Checked"
 - **2026-11-22**  Both retry options after a party wipe, and gallery replays: after loading, the screen and the story used to fall out of step so you could not keep playing; they now let you keep playing after loading. Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/resume-scene-state/README.md))
 - **2026-11-16**  Choosing a retry after a party wipe used to quit the game; it no longer does. Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/resume-image/README.md))
 - **2026-11-15**  The longer you played, the longer the hitches used to get when moving on the map and entering or leaving battles; they no longer grow. Checked: on device (automated test, three battles in a row). ([Research](docs/checkpoints/2026-09-28/research/wrap-local-init/README.md))
-- **2026-11-15**  In the first battle after loading a save, the results screen after defeating enemies could refuse to close (depending on the save); it now closes. Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/array-enum-member/README.md))
 
 Older fixes are listed in [STATUS](docs/checkpoints/2026-09-28/STATUS.md) and [HANDOFF](docs/checkpoints/2026-09-28/HANDOFF.md).
 
@@ -51,7 +51,7 @@ The main ones (see HANDOFF for the full list):
 - Errors reported by the game scripts (for example when saving fails) are not shown on screen yet. The original shows a dialog; this is on the to-do list.
 - After a retry or replay, the extra data for the message backlog is not read back (one error is logged). The effect on players has not been measured.
 - The window setting "minimize on focus loss in full screen" on the settings screen does not take effect the way it does in the original yet. This is on the to-do list. With the fullscreen aspect ratio set to "standard" (which switches the screen resolution), the game is minimized when it stops being the active app (measured by hiding it with Cmd-H), Cmd-Tab and the other ways of switching apps that were tried have no effect, and asking to close the game leaves full screen first; the default, "fixed", does not do this. Stretching the window in only one direction makes the picture blurry with the bicubic filter.
-- While the Window page of the settings screen is open, the frame rate drops to about 46 frames per second (usually about 59). The cause has been found: that page sets the same text again every frame, and the engine redoes every character each time; it was not brought in by the two recent window fixes. It is not fixed yet; it is the next task. ([Research](docs/checkpoints/2026-09-28/research/system-fullscreen/README.md))
+- Switching full screen stalls the picture for one frame: about 0.56 to 0.65 s when entering desktop full screen with "Full screen" or going back with "Window" on the settings screen, or when leaving the system's full screen with the green button (about 0.09 to 0.14 s in and out of full screen with the "standard" ratio). The version before the Window page frame rate fix does the same; the cause has not been looked into yet, and it will be looked into together with the second part of the window settings. ([Research](docs/checkpoints/2026-09-28/research/text-reuse/README.md))
 - Once during a test play, a line of dialogue stopped halfway and nothing would advance it. It has not been reproduced; this version only adds diagnostic logging.
 - Lists cannot be scrolled by click-and-drag; use the mouse wheel or the scroll bar.
 - Sound: for the recent fix to "no background music after entering a certain dungeon", the program measured that the right track was requested, but nobody has yet listened to whether the speakers actually played it. For earlier sound fixes, the maintainer played for about an hour and forty minutes on 2026-11-23 and reported nothing that sounded off, but did not listen for each fix one by one.
@@ -98,7 +98,7 @@ Rerunning the automated tests (you need a **working copy** of a legitimately obt
     export XS4_GAME=/path/to/game-workcopy XS4_MASTER_GAME=/path/to/original
     H=docs/checkpoints/2026-09-28/harness
     bash $H/setup.sh               # first time only: sets up two build trees
-    bash $H/verify-step.sh <tag>   # rebuilds and runs all 164 modes; last line is VERDICT PASS/FAIL
+    bash $H/verify-step.sh <tag>   # rebuilds and runs all 165 modes; last line is VERDICT PASS/FAIL
 
 Before the first run on a new machine, read the caveats in the [harness notes](docs/checkpoints/2026-09-28/harness/README.md) (for example, the first run on a new machine can report an environment failure because there is no shader cache yet). A few test cases need an engine snapshot that cannot be published, so they are not run this way; see the same notes.
 
