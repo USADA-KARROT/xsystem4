@@ -177,98 +177,82 @@ static bool wp_change_normal(void)
 static bool wp_is_full(void)
 { return bu_call("SystemService", "IsFullScreen", 0, 0, 0, NULL).i; }
 
-/* One exclusive fullscreen entry with a mode table; the selection as w,h,hz. */
-static void wp_mode_select(const char *name, enum wp_mode_table table, int want_w, int want_h, int want_hz)
-{
-	wp_host_mode_table(table); wp_host_clear_actions();
-	bool changed = wp_change_full();
-	struct wp_actions a = wp_host_actions();
-	XC_CHECK(changed && a.display_mode_sets == 1 && a.selected_w == want_w && a.selected_h == want_h &&
-		 a.selected_hz == want_hz && a.fullscreen_enters == 1 && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN,
-		 "%s selected %dx%d@%d (sets=%d enters=%d), want %dx%d@%d", name, a.selected_w, a.selected_h,
-		 a.selected_hz, a.display_mode_sets, a.fullscreen_enters, want_w, want_h, want_hz);
-	XC_CHECK(wp_change_normal(), "%s: return to window failed", name);
-}
-
-/* Mode tables are in SDL's order (large to small). The rule is the native
- * fallback's (both axes must be strictly smaller than the best so far), and
- * the product walks SDL's list from small to large, then takes SDL's first
- * mode of the winning size. Logical size 1280x720 throughout.
- *  - four: 1600x900 1400x1000 1280x800 1280x720. Large to small the rule
- *    would end at 1280x800 (1280x720 does not narrow the width).
- *  - refresh: adds 1920x1080@60/50, 1024x768 and 1280x720@50 after @60;
- *    large to small gives 1280x800, small to large without the second step
- *    gives the 50 Hz mode.
- *  - axes: 1344x756 1280x1024. From small, 1280x1024 is best; 1344x756
- *    improves only the height, so either-axis would take it.
- *  - lower: 1440x900 1280x719 1279x720; one pixel short in one axis. */
+/* Type 0 (the ratio) does not change how the port enters fullscreen: with 0
+ * as with 1, "full" asks SDL for desktop fullscreen and no display mode is
+ * listed or set, whatever modes the display has (the four tables, none, or
+ * one SDL would refuse). The original switches to a display mode for 0; the
+ * port keeps the desktop's (video.c, gfx_set_window_settings). Changing
+ * type 0 in fullscreen stores the value and asks nothing of the window. */
 static void wp_aspect_v14(void)
 {
 	wp_policy_setup(14, 0, "{\"v14\":{\"aspect_ratio\":0}}");
 	int v = -9;
 	XC_CHECK(cw_get_window(0, &v) && v == 0, "type 0 loader read %d", v);
-	wp_mode_select("four-mode", WP_MODES_FOUR, 1280, 720, 60);
-	wp_mode_select("refresh-mode", WP_MODES_REFRESH, 1280, 720, 60);
-	wp_mode_select("two-mode", WP_MODES_AXES, 1280, 1024, 60);
-	wp_mode_select("lower-bound-mode", WP_MODES_LOWER, 1440, 900, 60);
-	wp_host_mode_table(WP_MODES_FOUR); wp_host_clear_actions();
-	bool changed = wp_change_full(); struct wp_actions a = wp_host_actions();
-	XC_CHECK(changed && a.fullscreen_enters == 1 && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN, "type0 false not exclusive");
-	wp_host_clear_actions(); XC_CHECK(cw_set_window(0, 1), "type 0 desktop setter failed"); a = wp_host_actions();
-	XC_CHECK(a.fullscreen_exits == 1 && a.fullscreen_enters == 1 &&
-		 a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP, "aspect change did not restart fullscreen");
-	XC_CHECK(cw_get_window(0, &v) && v == 1, "type 0 stored value %d", v);
-	wp_host_clear_actions(); XC_CHECK(cw_set_window(0, 1), "same type 0 failed"); a = wp_host_actions();
-	XC_CHECK(!a.fullscreen_exits && !a.fullscreen_enters, "same value toggled fullscreen");
-	XC_CHECK(bu_call("SystemService", "ChangeNormalScreen", 0, 0, 0, NULL).i, "return to window failed");
-	XC_CHECK(cw_set_window(0, 0), "restore mode1 failed");
+	static const enum wp_mode_table tables[] = { WP_MODES_FOUR, WP_MODES_REFRESH, WP_MODES_AXES, WP_MODES_LOWER };
+	for (int i = 0; i < 4; i++) {
+		wp_host_mode_table(tables[i]); wp_host_clear_actions();
+		bool changed = wp_change_full();
+		struct wp_actions a = wp_host_actions();
+		XC_CHECK(changed && wp_is_full() && !a.modes && !a.display_mode_sets && a.fullscreen_enters == 1 &&
+			 a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP,
+			 "type 0 = 0, mode table %d: result=%d modes=%d sets=%d enters=%d flags=%#x", i, changed,
+			 a.modes, a.display_mode_sets, a.fullscreen_enters, a.last_fullscreen_flags);
+		XC_CHECK(wp_change_normal(), "mode table %d: return to window failed", i);
+	}
+	wp_host_mode_table(WP_MODES_FOUR);
+	XC_CHECK(wp_change_full() && wp_is_full(), "type 0 = 0 fullscreen failed");
+	for (int i = 0; i < 3; i++) {
+		int set = i == 1 ? 0 : 1;	/* 0 -> 1, 1 -> 0, 0 -> 1 */
+		wp_host_clear_actions();
+		XC_CHECK(cw_set_window(0, set), "type 0 setter %d failed", set);
+		struct wp_actions a = wp_host_actions();
+		XC_CHECK(!a.order[0] && !a.fullscreen_exits && !a.fullscreen_enters && !a.display_mode_sets && wp_is_full(),
+			 "type 0 set to %d in fullscreen asked the window: order=%s full=%d", set, a.order, wp_is_full());
+		XC_CHECK(cw_get_window(0, &v) && v == set, "type 0 stored value %d, want %d", v, set);
+	}
+	wp_host_clear_actions(); XC_CHECK(cw_set_window(0, 1), "same type 0 failed");
+	XC_CHECK(!wp_host_actions().order[0], "same value asked the window: order=%s", wp_host_actions().order);
+	XC_CHECK(wp_change_normal(), "return to window failed");
+	XC_CHECK(cw_set_window(0, 0), "restore type 0 = 0 failed");
+	/* No display modes at all, then a mode SDL refuses: neither is asked. */
 	wp_host_mode_count(0); wp_host_clear_actions();
-	changed = bu_call("SystemService", "ChangeFullScreen", 0, 0, 0, NULL).i; a = wp_host_actions();
-	XC_CHECK(!changed && !a.fullscreen_enters, "empty modes entered fullscreen");
-	XC_CHECK(cw_get_window(0, &v) && v == 0, "empty modes changed stored value");
-	/* SDL refuses the selected mode: no fullscreen, stored value kept. */
+	bool changed = wp_change_full(); struct wp_actions a = wp_host_actions();
+	XC_CHECK(changed && wp_is_full() && !a.display_mode_sets && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP,
+		 "no display modes: result=%d full=%d sets=%d flags=%#x", changed, wp_is_full(), a.display_mode_sets,
+		 a.last_fullscreen_flags);
+	XC_CHECK(wp_change_normal(), "return to window after no modes failed");
 	wp_host_mode_table(WP_MODES_FOUR); wp_host_display_mode_result(-1); wp_host_clear_actions();
 	changed = wp_change_full(); a = wp_host_actions();
-	XC_CHECK(!changed && a.display_mode_sets == 1 && !a.fullscreen_enters && !wp_is_full(),
-		 "refused display mode: result=%d sets=%d enters=%d fullscreen=%d", changed,
-		 a.display_mode_sets, a.fullscreen_enters, wp_is_full());
-	XC_CHECK(cw_get_window(0, &v) && v == 0, "refused display mode changed stored value to %d", v);
+	XC_CHECK(changed && wp_is_full() && !a.display_mode_sets && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP,
+		 "display mode refused: result=%d full=%d sets=%d flags=%#x", changed, wp_is_full(), a.display_mode_sets,
+		 a.last_fullscreen_flags);
+	XC_CHECK(cw_get_window(0, &v) && v == 0, "type 0 stored value changed to %d", v);
 	wp_policy_end();
 }
 
-/* Fullscreen with type 0 == 1, then type 0 set to 0. The original
- * (0x4c1520) stores the new value first, leaves, waits 200 ms and enters
- * again, ignoring both results, and returns true. The port stores the new
- * value too and returns true, but enters again only when leaving
- * succeeded: when leaving fails it stays in the old fullscreen. These are
- * the port's expectations; that one difference is the port's choice. */
+/* Fullscreen, then type 0 changed both ways while SDL would fail to leave
+ * and to enter. The original (0x4c1520) stores the new value first, leaves,
+ * waits 200 ms and enters again, ignoring both results, and returns true.
+ * The port stores the new value and returns true, and does not leave or
+ * enter fullscreen at all (gfx_set_window_settings), so neither failure is
+ * reached and fullscreen stays as it is. */
 static void wp_aspect_failures(void)
 {
 	wp_policy_setup(14, 0, NULL);
 	int v = -9;
 	wp_host_mode_table(WP_MODES_FOUR);
 	XC_CHECK(wp_change_full() && wp_is_full(), "desktop fullscreen failed");
-	wp_host_fullscreen_results(-1, 0); wp_host_clear_actions();
-	bool ok = cw_set_window(0, 0); struct wp_actions a = wp_host_actions();
-	XC_CHECK(ok && cw_get_window(0, &v) && v == 0, "leave failure: setter=%d stored %d", ok, v);
-	XC_CHECK(!strcmp(a.order, "F") && !a.display_mode_sets && wp_is_full() &&
-		 (wp_host_current_flags() & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP,
-		 "leave failure: order=%s sets=%d fullscreen=%d", a.order, a.display_mode_sets, wp_is_full());
-	XC_CHECK(a.fullscreen_finished == 1 && !a.finish_out_of_order,
-		 "leave failure: %d finish notices, %d out of order", a.fullscreen_finished, a.finish_out_of_order);
-
+	wp_host_fullscreen_results(-1, -1);
+	for (int set = 0; set < 2; set++) {
+		wp_host_clear_actions();
+		bool ok = cw_set_window(0, set); struct wp_actions a = wp_host_actions();
+		XC_CHECK(ok && cw_get_window(0, &v) && v == set, "setter %d: result=%d stored %d", set, ok, v);
+		XC_CHECK(!a.order[0] && !a.fullscreen_finished && wp_is_full() &&
+			 (wp_host_current_flags() & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP,
+			 "setter %d with failing SDL: order=%s finish notices=%d fullscreen=%d", set, a.order,
+			 a.fullscreen_finished, wp_is_full());
+	}
 	wp_host_fullscreen_results(0, 0);
-	XC_CHECK(cw_set_window(0, 1), "back to desktop type failed");
-	XC_CHECK(wp_change_normal() && wp_change_full() && wp_is_full(), "desktop fullscreen again failed");
-	wp_host_fullscreen_results(0, -1); wp_host_clear_actions();
-	ok = cw_set_window(0, 0); a = wp_host_actions();
-	XC_CHECK(ok && cw_get_window(0, &v) && v == 0, "re-enter failure: setter=%d stored %d", ok, v);
-	XC_CHECK(!strcmp(a.order, "FE") && a.display_mode_sets == 1 &&
-		 a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN && !wp_is_full(),
-		 "re-enter failure: order=%s sets=%d flags=%#x fullscreen=%d", a.order, a.display_mode_sets,
-		 a.last_fullscreen_flags, wp_is_full());
-	XC_CHECK(a.fullscreen_finished == 2 && !a.finish_out_of_order,
-		 "re-enter failure: %d finish notices, %d out of order", a.fullscreen_finished, a.finish_out_of_order);
 	wp_policy_end();
 }
 
@@ -407,24 +391,24 @@ static void wp_c7_engine_pump(void)
 	wp_policy_end();
 }
 
-/* Only a changed type 0 restarts fullscreen. Changing the filter (type 1)
- * in fullscreen, desktop or exclusive, and reloading the same type 0 must
- * neither leave nor enter it again, nor pick a display mode again. */
+/* Changing the filter (type 1) in fullscreen, with either ratio, and
+ * reloading the same type 0 must neither leave nor enter it again, nor pick a
+ * display mode. */
 static void wp_filter_in_fullscreen(void)
 {
 	wp_policy_setup(14, 0, NULL);
 	static const int filters[] = { 0, 1, -1, 2, 1 };
-	for (int exclusive = 0; exclusive < 2; exclusive++) {
-		if (exclusive)
-			XC_CHECK(wp_change_normal() && cw_set_window(0, 0), "could not select exclusive fullscreen");
-		XC_CHECK(wp_change_full() && wp_is_full(), "fullscreen %d failed", exclusive);
+	for (int standard = 0; standard < 2; standard++) {
+		if (standard)
+			XC_CHECK(wp_change_normal() && cw_set_window(0, 0), "could not select ratio standard");
+		XC_CHECK(wp_change_full() && wp_is_full(), "fullscreen %d failed", standard);
 		for (int i = 0; i < 5; i++) {
 			wp_host_clear_actions();
 			XC_CHECK(cw_set_window(1, filters[i]), "filter setter %d failed", filters[i]);
 			struct wp_actions a = wp_host_actions();
 			XC_CHECK(!a.fullscreen_exits && !a.fullscreen_enters && !a.display_mode_sets && wp_is_full(),
-				 "filter change in fullscreen restarted it: exclusive=%d set=%d order=%s",
-				 exclusive, filters[i], a.order);
+				 "filter change in fullscreen restarted it: standard=%d set=%d order=%s",
+				 standard, filters[i], a.order);
 		}
 	}
 	cw_window_write("{\"v14\":{\"aspect_ratio\":0,\"scaling_type\":0}}");
@@ -435,8 +419,8 @@ static void wp_filter_in_fullscreen(void)
 	wp_policy_end();
 }
 
-/* The settings file's type 0 is used by the first fullscreen after a load,
- * whatever the setter left in memory before it. */
+/* The settings file's type 0 is the stored value after a load, whatever the
+ * setter left in memory before it; fullscreen is the desktop's with either. */
 static void wp_load_apply(void)
 {
 	wp_policy_setup(14, 0, NULL);
@@ -457,8 +441,8 @@ static void wp_load_apply(void)
 	wp_host_clear_actions();
 	XC_CHECK(wp_change_full(), "fullscreen after loading type 0 = 0 failed");
 	a = wp_host_actions();
-	XC_CHECK(a.display_mode_sets == 1 && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN,
-		 "loaded type 0 = 0 not used: sets=%d flags=%#x", a.display_mode_sets, a.last_fullscreen_flags);
+	XC_CHECK(!a.display_mode_sets && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP,
+		 "fullscreen after loading type 0 = 0: sets=%d flags=%#x", a.display_mode_sets, a.last_fullscreen_flags);
 	wp_policy_end();
 }
 
@@ -504,7 +488,8 @@ static int wp_count(const char *s, const char *what)
  * does not know counts as appkit_exceptions (AppKit ends the process), a call
  * made while a native transition animates as transition_calls.
  * Expectations (the port's semantics): the user's own Space is treated as
- * the desktop fullscreen of the "fixed" ratio, whatever ratio is stored. */
+ * the game's own desktop fullscreen, whatever ratio is stored (both ratios
+ * use desktop fullscreen). */
 static void wp_space_setup(int version, const char *settings)
 {
 	wp_policy_setup(version, 0, settings);
@@ -531,8 +516,9 @@ static bool wp_rect_is(struct wp_rect r, int x, int y, int w, int h)
 /* Adopting the Space: one desktop request at the next frame end (never from
  * a pump inside a frame), nothing native
  * moves, IsFullScreen is true; SDL's windowed rect is the one from before
- * the Space. Then "window" leaves it, and an exclusive fullscreen entered
- * from an adopted Space returns to the size from before the Space. */
+ * the Space. Then "window" leaves it; adopted again, "full" (ratio standard)
+ * keeps the window in its Space, and "window" returns to the size from
+ * before the Space. */
 static void wp_space_adopt(void)
 {
 	wp_space_setup(14, "{\"v14\":{\"aspect_ratio\":0}}");
@@ -570,20 +556,21 @@ static void wp_space_adopt(void)
 		 wp_host_native_space(), wp_is_full());
 	wp_space_safe("leave by \"window\"");
 
-	/* Adopted again, then exclusive (ratio standard) and back. */
+	/* Adopted again, then "full" (ratio standard) and back. */
 	wp_host_user_space(true); wp_frame_end();
 	XC_CHECK(wp_is_full(), "second adopt failed");
 	wp_host_clear_actions();
-	XC_CHECK(wp_change_full(), "exclusive from the adopted Space failed");
+	XC_CHECK(wp_change_full(), "\"full\" in the adopted Space failed");
 	a = wp_host_actions();
-	XC_CHECK(a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN && a.display_mode_sets == 1 && !wp_host_native_space(),
-		 "exclusive from the adopted Space: flags=%#x sets=%d native=%d order=%s", a.last_fullscreen_flags,
-		 a.display_mode_sets, wp_host_native_space(), a.order);
-	wp_space_safe("exclusive from the adopted Space");
-	XC_CHECK(wp_change_normal(), "leaving exclusive failed");
+	XC_CHECK(wp_is_full() && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP && !a.display_mode_sets &&
+		 !a.fullscreen_exits && wp_host_native_space(),
+		 "\"full\" in the adopted Space: full=%d flags=%#x sets=%d exits=%d native=%d order=%s", wp_is_full(),
+		 a.last_fullscreen_flags, a.display_mode_sets, a.fullscreen_exits, wp_host_native_space(), a.order);
+	wp_space_safe("\"full\" in the adopted Space");
+	XC_CHECK(wp_change_normal(), "leaving the adopted Space again failed");
 	struct wp_rect r = wp_host_window_rect();
-	XC_CHECK(wp_rect_is(r, 10, 20, 800, 600),
-		 "after exclusive the window is %d,%d %dx%d, want the size from before the Space 10,20 800x600",
+	XC_CHECK(wp_rect_is(r, 10, 20, 800, 600) && !wp_host_native_space(),
+		 "after leaving the window is %d,%d %dx%d, want the size from before the Space 10,20 800x600",
 		 r.x, r.y, r.w, r.h);
 	wp_policy_end();
 }
@@ -625,9 +612,10 @@ static void wp_space_requests(void)
 	wp_policy_end();
 }
 
-/* Ratio changes in the Space: fixed -> standard restarts fullscreen as from
- * any fixed fullscreen (exclusive), standard -> fixed enters desktop (a
- * Space of SDL's own), and none of it ends the game. */
+/* Ratio changes in the user's Space: neither fixed -> standard nor
+ * standard -> fixed asks anything of the window (no adopting in the middle of
+ * a frame either); the frame end adopts the Space as usual, and the window
+ * stays in it. None of it ends the game. */
 static void wp_space_ratio(void)
 {
 	wp_space_setup(14, "{\"v14\":{\"aspect_ratio\":1}}");
@@ -635,23 +623,26 @@ static void wp_space_ratio(void)
 	XC_CHECK(cw_set_window(0, 0) && cw_get_window(0, &v) && v == 0, "ratio standard in the Space: stored %d", v);
 	struct wp_actions a = wp_host_actions();
 	XC_CHECK(wp_space_safe("fixed -> standard in the Space"), "fixed -> standard in the system full screen");
-	XC_CHECK(wp_is_full() && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN && a.display_mode_sets == 1 &&
-		 !wp_host_native_space(),
-		 "fixed -> standard in the Space: full=%d flags=%#x sets=%d native=%d order=%s", wp_is_full(),
-		 a.last_fullscreen_flags, a.display_mode_sets, wp_host_native_space(), a.order);
-	wp_host_clear_actions();
-	XC_CHECK(cw_set_window(0, 1), "ratio fixed failed");
+	XC_CHECK(!a.order[0] && !a.display_mode_sets && wp_host_native_space(),
+		 "fixed -> standard in the Space asked the window: sets=%d native=%d order=%s",
+		 a.display_mode_sets, wp_host_native_space(), a.order);
+	wp_host_clear_actions(); wp_frame_end();
 	a = wp_host_actions();
-	XC_CHECK(wp_is_full() && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP && wp_host_native_space() &&
-		 wp_space_safe("standard -> fixed"),
-		 "standard -> fixed: full=%d flags=%#x native=%d order=%s", wp_is_full(), a.last_fullscreen_flags,
-		 wp_host_native_space(), a.order);
+	XC_CHECK(wp_is_full() && a.fullscreen_enters == 1 && a.last_fullscreen_flags == SDL_WINDOW_FULLSCREEN_DESKTOP &&
+		 wp_host_native_space() && wp_space_safe("adopt after the ratio change"),
+		 "frame end after fixed -> standard: full=%d enters=%d flags=%#x native=%d order=%s", wp_is_full(),
+		 a.fullscreen_enters, a.last_fullscreen_flags, wp_host_native_space(), a.order);
+	wp_host_clear_actions();
+	XC_CHECK(cw_set_window(0, 1) && cw_get_window(0, &v) && v == 1, "ratio fixed failed: stored %d", v);
+	a = wp_host_actions();
+	XC_CHECK(wp_is_full() && !a.order[0] && wp_host_native_space() && wp_space_safe("standard -> fixed"),
+		 "standard -> fixed: full=%d native=%d order=%s", wp_is_full(), wp_host_native_space(), a.order);
 	wp_policy_end();
 }
 
 /* Leaving by the system's own button: IsFullScreen follows (one exit
  * request that only clears SDL's flags), and a ratio change afterwards
- * only stores the value instead of entering exclusive fullscreen. */
+ * only stores the value instead of entering fullscreen. */
 static void wp_space_user_leave(void)
 {
 	wp_space_setup(14, "{\"v14\":{\"aspect_ratio\":1}}");

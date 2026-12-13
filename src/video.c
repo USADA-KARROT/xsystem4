@@ -84,7 +84,6 @@ static bool wait_vsync = false;
 static bool vsync_active = false;
 
 /* Stored settings and per-frame presentation choices are separate. */
-static bool window_aspect = true;
 static int window_scaling = 1;
 static bool window_reset_pending;
 static bool window_reset_wait_restore;
@@ -458,69 +457,24 @@ void gfx_set_window_logical_size(int w, int h)
 	main_surface_init(w, h);
 }
 
-/* Display mode for exclusive fullscreen (type 0 == 0). The rule is the one
- * of the original's EnumDisplaySettings enumerator (0x730fc0): among the
- * modes at least as large as the logical size, starting from 9999x9999, a
- * mode replaces the best one only when BOTH its width and its height are
- * smaller. That enumerator is the original's fallback; its usual path is
- * probably another selector (internal mode 0), which is not reproduced.
- * The original applies the rule in the order Windows lists the modes, and
- * that order has not been verified, so this is the port's counterpart of
- * the rule, not an equivalent of it.
- * SDL lists the modes from large to small (width, then height). Walked in
- * that order the rule skips a mode equal to the logical size when the best
- * mode so far already has the same width or the same height (1280x800 taken
- * as the best before 1280x720 is reached); a taller mode that comes first
- * without becoming the best does no harm. So SDL's list is walked
- * backwards, from small to large. Of the size that
- * wins, the mode SDL lists first is used (SDL orders equal sizes by bit
- * depth, then refresh rate, highest first). */
-static bool window_fullscreen_mode(SDL_DisplayMode *selected)
-{
-	int best_w = 9999, best_h = 9999;
-	bool found = false;
-	int count = SDL_GetNumDisplayModes(0);
-	SDL_DisplayMode mode;
-	for (int i = count - 1; i >= 0; i--) {
-		if (SDL_GetDisplayMode(0, i, &mode) < 0)
-			continue;
-		if (mode.w >= sdl.w && mode.h >= sdl.h &&
-				mode.w < best_w && mode.h < best_h) {
-			best_w = mode.w;
-			best_h = mode.h;
-			found = true;
-		}
-	}
-	for (int i = 0; found && i < count; i++) {
-		if (SDL_GetDisplayMode(0, i, &mode) == 0 &&
-				mode.w == best_w && mode.h == best_h) {
-			*selected = mode;
-			return true;
-		}
-	}
-	return false;
-}
-
 /* The system's own full screen (v14, macOS). The window's green button, the
  * View menu or Ctrl+Cmd+F put the window in a fullscreen Space without SDL:
  * SDL 2.32.10 keeps its window flags without a fullscreen bit, so
  * gfx_is_fullscreen (IsFullScreen) is false and the config page shows
- * "window". Asking exclusive fullscreen then (ratio "standard") is not
- * possible: SDL does not take the Space path for it and clears the window's
- * fullscreen style directly, and AppKit throws an exception for a style
- * cleared outside a fullscreen transition, which ends the game.
+ * "window", and the game's own requests would act on flags that do not match
+ * the window.
  *
- * So the port treats the user's own Space as the desktop fullscreen of the
- * "fixed" ratio, whatever ratio is stored:
+ * So the port treats the user's own Space as its own desktop fullscreen (the
+ * only fullscreen of v14 on this port, whatever ratio is stored):
  *  - Adopt: once the native window is in a Space and settled while SDL's
  *    flags have no fullscreen bit, ask SDL for desktop fullscreen. SDL finds
  *    the window already in the Space and changes only its flags; the native
- *    window does not move. From then on IsFullScreen is true, and "window",
- *    "standard" and F11 go through SDL's own desktop fullscreen paths (SDL
- *    leaves the Space first, waiting for it, before exclusive fullscreen).
- *    SDL took the Space's frame as the windowed rect meanwhile; give it back
- *    the rect from before the Space, so leaving exclusive fullscreen later
- *    returns to that size (in fullscreen these two calls only store it).
+ *    window does not move. From then on IsFullScreen is true, and "window"
+ *    and F11 go through SDL's own desktop fullscreen paths (SDL leaves the
+ *    Space, waiting for it). SDL took the Space's frame as the windowed rect
+ *    meanwhile; give it back the rect from before the Space, so leaving
+ *    fullscreen later returns to that size (in fullscreen these two calls
+ *    only store it).
  *  - Sync back: when the user leaves a desktop fullscreen Space the same
  *    way (also the game's own), SDL keeps the desktop bit; clear it, already
  *    while the exit animates. SDL then waits for the exit (a few hundred ms)
@@ -533,12 +487,12 @@ static bool window_fullscreen_mode(SDL_DisplayMode *selected)
  *
  * When: between two frames (gfx_sync_system_full_screen, from
  * SystemService.UpdateView), and first thing in each request of the game's
- * own (fullscreen, window, ratio, F11, window reset). Never from the event
+ * own (fullscreen, window, F11, window reset). Never from the event
  * pump: HLLs pump events in the middle of a frame, and the config page sets
  * its window/full boxes from IsFullScreen when a frame begins and asks
  * for the box's state when it ends; IsFullScreen changing between the two
  * makes it ask to leave the Space just adopted (or, after the user left it,
- * to enter fullscreen again, exclusive with ratio standard). */
+ * to enter fullscreen again). */
 /* SDL ticks when a native transition was last seen going on (an event pump,
  * a refused request), or when a call that SDL made wait for one returned; 0
  * never. An F11 key event stamped before then is refused even when the game
@@ -601,9 +555,9 @@ void gfx_sync_system_full_screen(void)
 }
 
 /* After window_sync_native_space: the native window is still in a Space SDL
- * does not know (adopting it failed). A request that goes on from here takes
- * the path that ends as described above (exclusive), or resizes the window
- * inside the Space (the window reset); refuse it. Warn once until a request
+ * does not know (adopting it failed). A request that goes on from here asks
+ * SDL with flags that do not match the window, or resizes the window inside
+ * the Space (the window reset); refuse it. Warn once until a request
  * passes this check again. */
 static bool window_refuse_unadopted_space(void)
 {
@@ -629,7 +583,7 @@ bool gfx_set_fullscreen(bool enable)
 		return false;
 	if (v14) {
 		/* During the user's own transition SDL's flags and AppKit's state
-		 * disagree, and an exclusive request ends as above. Refuse every
+		 * disagree, and a request would act on the stale flags. Refuse every
 		 * request; the config page sets its boxes from IsFullScreen each
 		 * frame, so it does not ask again. Warn once per transition. */
 		if (gfx_host_native_transition(sdl.window)) {
@@ -647,15 +601,6 @@ bool gfx_set_fullscreen(bool enable)
 	if (v14 && enable) {
 		/* A newer fullscreen request supersedes an unfinished window reset. */
 		window_reset_pending = window_reset_wait_restore = false;
-		if (!window_aspect) {
-			SDL_DisplayMode mode;
-			if (!window_fullscreen_mode(&mode) ||
-					SDL_SetWindowDisplayMode(sdl.window, &mode) < 0) {
-				WARNING("No usable fullscreen display mode");
-				return false;
-			}
-			flags = SDL_WINDOW_FULLSCREEN;
-		}
 		/* The native fullscreen target is the primary display. Keep the
 		 * previous window position when SDL must move there first. */
 		if (!gfx_is_fullscreen() && SDL_GetWindowDisplayIndex(sdl.window) > 0) {
@@ -697,24 +642,19 @@ bool gfx_is_fullscreen(void)
 	return SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
 }
 
+/* The ratio (type 0) does not change how this port enters fullscreen: both
+ * values use the desktop's display mode, the view fitted into it with its
+ * aspect ratio kept. The original switches the display to a mode near the
+ * logical size for 0 and leaves and re-enters fullscreen when the value
+ * changes there (0x4c1520). On macOS that switch changes the user's display
+ * resolution, and SDL then minimizes the window whenever another application
+ * becomes active; the port does neither, and fullscreen stays as it is. */
 void gfx_set_window_settings(bool aspect, int scaling)
 {
+	(void)aspect;
 	if (!window_settings_active())
 		return;
-	bool aspect_changed = aspect != window_aspect;
-	window_aspect = aspect;
 	window_scaling = scaling;
-	if (aspect_changed)
-		window_sync_native_space();
-	if (aspect_changed && sdl.window && gfx_is_fullscreen()) {
-		/* The native setter (0x4c1520) stores the new value first and
-		 * ignores whether leaving and re-entering fullscreen succeed; it
-		 * re-enters even when leaving failed. Here SystemService has
-		 * stored the new value as well, but fullscreen is re-entered only
-		 * after leaving it succeeded. */
-		if (gfx_set_fullscreen(false))
-			gfx_set_fullscreen(true);
-	}
 }
 
 static void window_reset_geometry(void)
