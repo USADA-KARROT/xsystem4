@@ -61,8 +61,8 @@ struct fade {
 	float start_volume;
 	float end_volume;
 	/*
-	 * Wall time (as read in the v14 GBK sample, the original's fades all
-	 * run on it). Once a v14 stop fade of a channel is interrupted, the
+	 * Wall time (the original's timed fades follow a timer, playing or not, as
+	 * read in the v14 GBK sample). Once a v14 stop fade is interrupted, the
 	 * channel's later timed v14 fades use it; so does a timed v14 fade
 	 * begun while its channel does not play, and a v14 fade that is still
 	 * running when its channel is stopped or its sound ends. Other fades

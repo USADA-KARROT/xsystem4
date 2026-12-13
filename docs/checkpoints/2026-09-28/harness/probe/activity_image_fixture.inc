@@ -28,8 +28,8 @@
  * AI15 A v13 parts save does not contain the v14 PACT section; changing only
  *      the activity table does not change the saved words (legacy guard).
  *
- * No actual image written by the old version was retained in this fixture.
- * The old writer/reader compatibility test must supply a genuine old image.
+ * Compatibility with images written by earlier builds is not tested
+ * here.
  */
 
 static void ai_round_trip(void)

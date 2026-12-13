@@ -1,4 +1,4 @@
-/* Synthetic v13 compatibility guards against 372c83e.
+/* Synthetic compatibility guards for engines before v14.
  * Include after resume_image_fixture.inc. The harness loads a v14 AIN and
  * initializes its instruction table before these cases. Setting its version
  * to 13 tests version dispatch and image data only: this is NOT a real v13
@@ -26,7 +26,7 @@ static int rv13_direct_frame(void)
 	return !same;
 }
 
-/* Base load_json_call_stack uses cJSON valueint: 4294967295 saturates
+/* An earlier load_json_call_stack used cJSON valueint: 4294967295 saturated
  * to INT_MAX. Inspect the loaded frame, never execute that return address. */
 static int rv13_json_case(double address, uint32_t expected)
 {

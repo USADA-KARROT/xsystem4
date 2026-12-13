@@ -103,8 +103,8 @@
  *       the active layer's parts plays its sounds. Without PSND (the save
  *       of a writer before it) the same loads, the names are "" and the
  *       parts plays the sound numbers of its record. A PSND whose count or
- *       whose first length does not fit is warned about and left; the rest
- *       loads as without it.
+ *       whose first length does not fit fails the load with a warning, and
+ *       the layers are left with no parts.
  *   PS12 SetClickMissSoundName / GetClickMissSoundName keep the name; a
  *       click where there is no parts plays nothing.
  *   PS14 the layers (G3b): with a box's layer active, a named button of the
@@ -1026,6 +1026,23 @@ static void ps_save_loaded(const char *what, struct page **p, const char *warnin
 	PE_EndInput();
 }
 
+/* A Load of *p that has to fail (a section that does not read as one): the
+ * warning names the section, and the save's layers are left with no parts
+ * (parts-load-failure has the rest). */
+static void ps_save_not_loaded(const char *what, struct page **p, const char *warning)
+{
+	char err[4096];
+	ps_load_page = p;
+	ps_load_ok = true;
+	lr_capture_stderr(ps_load_fn, NULL, err, sizeof err);
+	PS_CHECK(!ps_load_ok, "%s: Load returned true", what);
+	PS_CHECK(strstr(err, warning), "%s: no \"%s\" warning; stderr: %.300s", what, warning, err);
+	PS_CHECK(ci_len() == 4 && ci_id_at(2) == ps_sl_c && ci_active() == ps_sl_c, "%s: %d layers, active %d", what,
+		 ci_len(), ci_active());
+	PS_CHECK(!parts_try_get(PS_SAVE_BOX) && !parts_try_get(PS_SAVE_LOW) && !parts_try_get(PS_SAVE_CG),
+		 "%s: parts of the save were left", what);
+}
+
 static void ps_save_layers(void)
 {
 	/* layer-input's setup: the multi-controller mode, the scene's layer */
@@ -1108,8 +1125,8 @@ static void ps_save_layers(void)
 		bad_count->values[s + 1].i = words;
 		bad_len->values[s + 3].i = words;
 	}
-	ps_save_loaded("PS9M Load with a PSND count that does not fit", &bad_count, "invalid sound name section", false);
-	ps_save_loaded("PS9M Load with a PSND length that does not fit", &bad_len, "invalid sound name section", false);
+	ps_save_not_loaded("PS9M Load with a PSND count that does not fit", &bad_count, "invalid sound name section");
+	ps_save_not_loaded("PS9M Load with a PSND length that does not fit", &bad_len, "invalid sound name section");
 	ca_free_buffer(bad_len);
 	ca_free_buffer(bad_count);
 	ca_free_buffer(old);

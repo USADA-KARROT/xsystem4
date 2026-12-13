@@ -4,9 +4,9 @@
  * SaveWithoutHideParts is synthesized from Save with one argument.
  * This checks version dispatch; it does not establish real v13 ABI compatibility.
  * Each case runs in an sp_run child: a sanitizer failure must remain visible,
- * and must not prevent the other five cases from running. In particular the
- * 372c83e wrapper can free a page before releasing its old heap slot. Record
- * base and candidate output separately; do not treat a base crash as a pass.
+ * and must not prevent the other five cases from running. In particular an
+ * earlier wrapper could free a page before releasing its old heap slot; a
+ * crash or a sanitizer report in a case is a failure of that case.
  */
 
 static bool pv13_wrap_int_array(const struct ain_type *t)

@@ -605,7 +605,10 @@ static struct rsave *vm_image_to_rsave(const char *key)
  * An image is written to "<file>.xs4tmp" and renamed over the file once it
  * is complete: a failed write leaves the previous image whole, and a later
  * read gets it, older than the write was for (the port's own handling). Where
- * rename() does not replace a file (Windows), it is written in place as before.
+ * rename() does not replace a file (Windows), it is written in place as before,
+ * and so it is when the temporary file may not be made (a save folder that
+ * cannot be written to, with a file in it that can), which the log says; a
+ * write in place that fails leaves the file cut short.
  */
 static char *image_write_path(const char *full_path)
 {
@@ -619,19 +622,43 @@ static char *image_write_path(const char *full_path)
 #endif
 }
 
+// Opens the file an image is written to; *tmp (to be freed) is its name,
+// the file itself when it is written in place. Only a folder that may not be
+// written to (no permission, a read-only file system) gives the file itself;
+// for any other reason (a full disk, say) the open fails and the previous
+// image is left whole.
+static FILE *image_write_open(const char *full_path, const char *mode, char **tmp)
+{
+	*tmp = image_write_path(full_path);
+	FILE *fp = file_open_utf8(*tmp, mode);
+	int err = errno;
+	if (fp || !strcmp(*tmp, full_path) || (err != EACCES && err != EPERM && err != EROFS)) {
+		errno = err;
+		return fp;
+	}
+	WARNING("Failed to open save file %s: %s; writing %s in place", display_utf0(*tmp),
+			strerror(err), display_utf1(full_path));
+	free(*tmp);
+	*tmp = xstrdup(full_path);
+	return file_open_utf8(*tmp, mode);
+}
+
 // Closes fp; with ok, puts the written file in place. True if it is there.
 static bool image_write_finish(FILE *fp, bool ok, const char *tmp, const char *full_path)
 {
-	if (fclose(fp))
-		ok = false;
-#ifndef _WIN32
-	if (ok && rename(tmp, full_path)) {
-		WARNING("Failed to replace save file %s: %s", display_utf0(full_path), strerror(errno));
+	if (fclose(fp)) {
+		int err = errno;
+		WARNING("Failed to write save file %s: fclose: %s", display_utf0(tmp), strerror(err));
 		ok = false;
 	}
-	if (!ok)
-		remove(tmp);
-#endif
+	if (strcmp(tmp, full_path)) {
+		if (ok && rename(tmp, full_path)) {
+			WARNING("Failed to replace save file %s: %s", display_utf0(full_path), strerror(errno));
+			ok = false;
+		}
+		if (!ok)
+			remove(tmp);
+	}
 	return ok;
 }
 
@@ -641,8 +668,8 @@ static int save_rsave_image(const char *key, const char *path)
 	if (!save)
 		return 0;
 	char *full_path = savedir_path(path);
-	char *tmp = image_write_path(full_path);
-	FILE *fp = file_open_utf8(tmp, "wb");
+	char *tmp;
+	FILE *fp = image_write_open(full_path, "wb", &tmp);
 	if (!fp) {
 		WARNING("Failed to open save file %s: %s", display_utf0(tmp), strerror(errno));
 		free(tmp);
@@ -663,16 +690,16 @@ static int save_rsave_image(const char *key, const char *path)
 	return ok;
 }
 
-// The text save_json writes, through image_write_path.
+// The text save_json writes, through image_write_open.
 static int save_json_image(const char *key, const char *path)
 {
 	cJSON *image = vm_image_to_json(key);
 	char *full_path = savedir_path(path);
-	char *tmp = image_write_path(full_path);
 	char *text = cJSON_Print(image);
 	cJSON_Delete(image);
 	bool ok = false;
-	FILE *fp = file_open_utf8(tmp, "w");
+	char *tmp;
+	FILE *fp = image_write_open(full_path, "w", &tmp);
 	if (!fp) {
 		WARNING("Failed to open save file: %s: %s", display_utf0(tmp), strerror(errno));
 	} else {

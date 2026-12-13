@@ -39,7 +39,7 @@
  *  - port: a timed v14 fade begun while its channel plays advances with the
  *    mixed frames until the channel's stop fade has been interrupted once;
  *    from then on the channel's timed v14 fades run by wall time (as read in
- *    that sample, the original's fades always do). A timed v14 fade begun
+ *    that sample, the original's timed fades follow a timer, playing or not). A timed v14 fade begun
  *    while its channel does not play, and a v14 fade that is still running
  *    when its channel is stopped or its sound ends, run by wall time as
  *    well; neither turns the channel's clock on.

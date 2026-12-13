@@ -2037,7 +2037,7 @@ static void delegate_call(int dg_no, int return_address)
  * environment, the cursor just past it and the delegate's entries).
  * After a read-back it also prints returns from restored frames.
  * These diagnostics describe the available state without changing it.
- * the image. At any time it reports stack underflows, X_GETENV in a frame
+ * At any time it reports stack underflows, X_GETENV in a frame
  * without an environment, and returns whose stack does not hold what the
  * function returns (the balance function_return enforces).
  */
@@ -2184,10 +2184,10 @@ void vm_resume_trace(const char *tag, const char *path)
  *   reference is the frame's object, as delegate_call takes it; the
  *   environment is the third slot of the delegate entry for the frame's
  *   object and function, when the delegates of the image have exactly one
- *   such environment (measured: 19 of 20 delegate frames; otherwise none,
+ *   such environment (otherwise none,
  *   as before); the cursor and limit are set when the frame returns: the
  *   cursor is the call index below the frame (DG_CALL counts it up with
- *   the cursor), the limit the delegate's entries (measured: 20 of 20),
+ *   the cursor), the limit the delegate's entries,
  *   unless the delegate has been called again since (its cursor or limit
  *   is no longer 0: a nested call of a delegate ends the outer one).
  */

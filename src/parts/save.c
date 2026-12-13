@@ -155,17 +155,20 @@ static void save_controller_ids(struct iarray_writer *w)
 }
 
 // The section of a save of `nr` controllers: its last nr + 3 words. Returns
-// the IDs (to be freed) and the active controller, NULL without a section.
-static int *load_controller_ids(struct iarray_reader *r, int version, int nr, int *active_out)
+// 1 with the IDs (to be freed) and the active controller, 0 without a
+// section, and -1 for a section whose IDs are not ones a save writes (below
+// the first controller ID, or one given twice).
+static int load_controller_ids(struct iarray_reader *r, int version, int nr, int **ids_out,
+		int *active_out)
 {
 	if (ain->version < 14 || version < 7 || nr < 0 || nr > PARTS_CONTROLLER_STACK_MAX)
-		return NULL;
+		return 0;
 	unsigned len = nr + 3;
 	if (r->size < len || r->size - len < r->pos)
-		return NULL;
+		return 0;
 	union vm_value *section = r->data + (r->size - len);
 	if (section[0].i != SAVE_CONTROLLER_IDS || section[1].i != nr)
-		return NULL;
+		return 0;
 	int *ids = xmalloc(max(nr, 1) * sizeof(int));
 	for (int i = 0; i < nr; i++) {
 		ids[i] = section[2 + i].i;
@@ -174,11 +177,12 @@ static int *load_controller_ids(struct iarray_reader *r, int version, int nr, in
 			valid &= ids[j] != ids[i];
 		if (!valid) {
 			free(ids);
-			return NULL;
+			return -1;
 		}
 	}
+	*ids_out = ids;
 	*active_out = section[2 + nr].i;
-	return ids;
+	return 1;
 }
 
 // The loaded parts' controller fields are positions; make them IDs, put the
@@ -265,7 +269,7 @@ static void save_parts_text(struct iarray_writer *w, struct parts_text *text, in
 	}
 }
 
-static void load_parts_text(struct iarray_reader *r, struct parts *parts,
+static bool load_parts_text(struct iarray_reader *r, struct parts *parts,
 		struct parts_text *text, int version)
 {
 	// FIXME: this won't accurately restore the text state if the text style
@@ -284,8 +288,11 @@ static void load_parts_text(struct iarray_reader *r, struct parts *parts,
 	// breaks back between the lines, so that the text is laid out as
 	// PE_SetText laid it out before saving (for every version and
 	// character rule: the save is the port's own format).
+	// A line is at least its end (the port's own bound; see PE_Load).
 	int nr_lines = iarray_read(r);
-	for (int i = 0; i < nr_lines; i++) {
+	if (r->error || nr_lines < 0 || (unsigned)nr_lines > r->size - r->pos)
+		return false;
+	for (int i = 0; i < nr_lines && !r->error; i++) {
 		struct string *line = iarray_read_string(r);
 		if (i > 0) {
 			struct string *nl = make_string("\n", 1);
@@ -295,6 +302,7 @@ static void load_parts_text(struct iarray_reader *r, struct parts *parts,
 		parts_text_append(parts, text, line);
 		free_string(line);
 	}
+	return !r->error;
 }
 
 static void save_parts_animation(struct iarray_writer *w, struct parts_animation *anim)
@@ -307,15 +315,30 @@ static void save_parts_animation(struct iarray_writer *w, struct parts_animation
 	iarray_write(w, anim->current_frame);
 }
 
-static void load_parts_animation(struct iarray_reader *r, struct parts *parts,
+// The frame counts the script's setters take (PE_SetLoopCG).
+#define LOAD_ANIMATION_MAX_FRAMES 10000
+
+static bool load_parts_animation(struct iarray_reader *r, struct parts *parts,
 		struct parts_animation *anim)
 {
 	struct string *cg_name = iarray_read_string_or_null(r);
 	int start_no = iarray_read(r);
 	int nr_frames = iarray_read(r);
 	int frame_time = iarray_read(r);
+	if (r->error || nr_frames < 0 || nr_frames > LOAD_ANIMATION_MAX_FRAMES) {
+		if (cg_name)
+			free_string(cg_name);
+		return false;
+	}
 
-	if (cg_name) {
+	if (!nr_frames) {
+		// An animation with no frames (only its surface area set, or its
+		// CG not found) is saved so; it comes back with none.
+		if (cg_name)
+			free_string(cg_name);
+		anim->start_no = start_no;
+		anim->frame_time = frame_time;
+	} else if (cg_name) {
 		parts_animation_set_cg(parts, anim, cg_name, start_no, nr_frames, frame_time);
 		free_string(cg_name);
 	} else {
@@ -324,6 +347,7 @@ static void load_parts_animation(struct iarray_reader *r, struct parts *parts,
 
 	anim->elapsed = iarray_read(r);
 	anim->current_frame = iarray_read(r);
+	return !r->error;
 }
 
 static void save_parts_numeral(struct iarray_writer *w, struct parts_numeral *num)
@@ -652,15 +676,20 @@ static void save_parts_construction_process(struct iarray_writer *w,
 	iarray_write_at(w, ops_count_pos, ops_count);
 }
 
-static void load_parts_construction_process(struct iarray_reader *r, struct parts *parts,
+static bool load_parts_construction_process(struct iarray_reader *r, struct parts *parts,
 		struct parts_construction_process *cproc)
 {
 	int ops_count = iarray_read(r);
-	for (int i = 0; i < ops_count; i++) {
+	if (r->error || ops_count < 0 || (unsigned)ops_count > r->size - r->pos)
+		return false;
+	for (int i = 0; i < ops_count && !r->error; i++) {
 		struct parts_cp_op *op = load_parts_cp_op(r);
 		parts_add_cp_op(cproc, op);
 	}
+	if (r->error)
+		return false;
 	parts_build_construction_process(parts, cproc);
+	return true;
 }
 
 static void save_parts_flash(struct iarray_writer *w, struct parts_flash *flash)
@@ -763,7 +792,8 @@ static void save_parts_state(struct iarray_writer *w, struct parts_state *state,
 	}
 }
 
-static void load_parts_state(struct iarray_reader *r, struct parts *parts,
+// False when a count of the state is not one a save has (see PE_Load).
+static bool load_parts_state(struct iarray_reader *r, struct parts *parts,
 		struct parts_state *state, int version)
 {
 	parts_state_reset(state, iarray_read(r));
@@ -782,11 +812,9 @@ static void load_parts_state(struct iarray_reader *r, struct parts *parts,
 		load_parts_cg(r, parts, &state->cg);
 		break;
 	case PARTS_TEXT:
-		load_parts_text(r, parts, &state->text, version);
-		break;
+		return load_parts_text(r, parts, &state->text, version);
 	case PARTS_ANIMATION:
-		load_parts_animation(r, parts, &state->anim);
-		break;
+		return load_parts_animation(r, parts, &state->anim);
 	case PARTS_NUMERAL:
 		load_parts_numeral(r, parts, &state->num);
 		break;
@@ -797,8 +825,7 @@ static void load_parts_state(struct iarray_reader *r, struct parts *parts,
 		load_parts_gauge(r, parts, &state->gauge, true, version);
 		break;
 	case PARTS_CONSTRUCTION_PROCESS:
-		load_parts_construction_process(r, parts, &state->cproc);
-		break;
+		return load_parts_construction_process(r, parts, &state->cproc);
 	case PARTS_FLASH:
 		load_parts_flash(r, parts, &state->flash);
 		break;
@@ -809,6 +836,7 @@ static void load_parts_state(struct iarray_reader *r, struct parts *parts,
 		load_parts_layout_box(r, &state->layout_box);
 		break;
 	}
+	return true;
 }
 
 static void save_parts_motion(struct iarray_writer *w, struct parts_motion *motion)
@@ -949,13 +977,25 @@ static void save_parts(struct iarray_writer *w, struct parts *parts, int version
 	iarray_write_at(w, motion_count_pos, motion_count);
 }
 
-static void load_parts(struct iarray_reader *r, int version)
+// One parts record. Returns NULL, or why the record cannot be loaded (see
+// PE_Load). A number of 0 or below is loaded as any other: saves have such
+// records (parts with no state).
+static const char *load_parts(struct iarray_reader *r, int version)
 {
 	int no = iarray_read(r);
+	int state = iarray_read(r);
+	if (r->error)
+		return "the data ends in a parts record";
+	if (state < 0 || state >= PARTS_NR_STATES)
+		return "a parts record's state is not one of its three";
+	struct parts *existing = parts_try_get(no);
+	if (existing && parts_is_controller_root(existing))
+		return "a parts record has the number of a layer";
 	struct parts *parts = parts_get(no);
-	parts->state = iarray_read(r);
+	parts->state = state;
 	for (int i = 0; i < PARTS_NR_STATES; i++) {
-		load_parts_state(r, parts, &parts->states[i], version);
+		if (!load_parts_state(r, parts, &parts->states[i], version))
+			return "a parts record's state has a count it cannot have";
 	}
 
 	load_parts_params(r, &parts->local);
@@ -1020,14 +1060,73 @@ static void load_parts(struct iarray_reader *r, int version)
 	}
 
 	int motion_count = iarray_read(r);
-	for (int i = 0; i < motion_count; i++) {
+	if (r->error)
+		return "the data ends in a parts record";
+	if (motion_count < 0 || (unsigned)motion_count > r->size - r->pos)
+		return "a parts record's motion count is not one it can have";
+	for (int i = 0; i < motion_count && !r->error; i++) {
 		struct parts_motion *motion = load_parts_motion(r);
 		parts_add_motion(parts, motion);
 	}
+	if (r->error)
+		return "the data ends in a parts record";
 
 	parts_list_resort(parts);
 	parts_component_dirty(parts);
 	parts_recalculate_hitbox(parts);
+	return NULL;
+}
+
+// The parent numbers of the records make no loop: the update that links a
+// child to its parent would not end (parts_has_dirty_parent; the port's own
+// check, the script's setter refuses a loop too). A number that names no
+// parts is left as it was (a save without hidden parts can leave a parent
+// out).
+struct load_parent { int no, parent, mark; };
+
+static int load_parent_cmp(const void *a, const void *b)
+{
+	int x = ((const struct load_parent *)a)->no, y = ((const struct load_parent *)b)->no;
+	return (x > y) - (x < y);
+}
+
+static int load_parent_find(struct load_parent *l, int n, int no)
+{
+	if (no < 0)
+		return -1;
+	struct load_parent key = { .no = no };
+	struct load_parent *p = bsearch(&key, l, n, sizeof *l, load_parent_cmp);
+	return p ? (int)(p - l) : -1;
+}
+
+static bool load_parents_acyclic(void)
+{
+	int n = 0;
+	struct parts *parts;
+	PARTS_LIST_FOREACH(parts)
+		n++;
+	struct load_parent *l = xcalloc(max(n, 1), sizeof *l);
+	int i = 0;
+	PARTS_LIST_FOREACH(parts) {
+		l[i].no = parts->no;
+		l[i].parent = parts->pending_parent;
+		i++;
+	}
+	qsort(l, n, sizeof *l, load_parent_cmp);
+	// mark: 0 not seen, 1 on the chain from s, 2 known to end
+	bool ok = true;
+	for (int s = 0; s < n && ok; s++) {
+		int j = s;
+		while (j >= 0 && !l[j].mark) {
+			l[j].mark = 1;
+			j = load_parent_find(l, n, l[j].parent);
+		}
+		ok = j < 0 || l[j].mark == 2;
+		for (int k = s; k >= 0 && l[k].mark == 1; k = load_parent_find(l, n, l[k].parent))
+			l[k].mark = 2;
+	}
+	free(l);
+	return ok;
 }
 
 static void save_numeral_fonts(struct iarray_writer *w)
@@ -1092,23 +1191,30 @@ static void save_cg_deforms(struct iarray_writer *w, bool save_hidden)
 		iarray_write_at(w, count_pos, count);
 }
 
-static void load_cg_deforms(struct iarray_reader *r)
+// A section that does not read as one fails the load (and so do the
+// sections below).
+static bool load_cg_deforms(struct iarray_reader *r)
 {
-	if (r->error || r->pos >= r->size || r->data[r->pos].i != SAVE_CG_DEFORMS)
-		return;
+	if (r->error)
+		return false;
+	if (r->pos >= r->size || r->data[r->pos].i != SAVE_CG_DEFORMS)
+		return true;
 	iarray_read(r);
 	int nr = iarray_read(r);
-	for (int i = 0; i < nr && !r->error; i++) {
+	if (r->error || nr < 0 || (unsigned)nr > (r->size - r->pos) / (1 + PARTS_NR_STATES))
+		return false;
+	for (int i = 0; i < nr; i++) {
 		int no = iarray_read(r);
 		int deform[PARTS_NR_STATES];
 		for (int s = 0; s < PARTS_NR_STATES; s++)
 			deform[s] = iarray_read(r);
 		if (r->error)
-			break;
+			return false;
 		struct parts *parts = parts_try_get(no);
 		if (parts)
 			memcpy(parts->cg_deform, deform, sizeof deform);
 	}
+	return true;
 }
 
 /* Native 0x551648 and 0x551e4e persist the component's own flag. XPE uses
@@ -1146,10 +1252,8 @@ static bool load_wheelable(struct iarray_reader *r)
 		return true;
 	iarray_read(r);
 	int nr = iarray_read(r);
-	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos) {
-		WARNING("invalid wheel flag section");
+	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos)
 		return false;
-	}
 	// Multi-controller loads already rebuilt these from PCID. A single
 	// controller with no saved child has no load_parts call to recreate its
 	// root, so rebuild only the roots named by the existing controller stack.
@@ -1204,18 +1308,17 @@ static void save_sound_names(struct iarray_writer *w, bool save_hidden)
 		iarray_write_at(w, count_pos, count);
 }
 
-// A section that does not read as one is warned about and left; the rest of
-// the save is loaded.
-static void load_sound_names(struct iarray_reader *r)
+// A section that does not read as one fails the load.
+static bool load_sound_names(struct iarray_reader *r)
 {
-	if (r->error || r->pos >= r->size || r->data[r->pos].i != SAVE_SOUND_NAMES)
-		return;
+	if (r->error)
+		return false;
+	if (r->pos >= r->size || r->data[r->pos].i != SAVE_SOUND_NAMES)
+		return true;
 	iarray_read(r);
 	int nr = iarray_read(r);
-	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos) {
-		WARNING("invalid sound name section");
-		return;
-	}
+	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos)
+		return false;
 	char *buf = NULL;
 	for (int i = 0; i < nr; i++) {
 		int no = iarray_read(r);
@@ -1223,9 +1326,8 @@ static void load_sound_names(struct iarray_reader *r)
 		for (int s = 0; s < PARTS_NR_SOUND_NAMES; s++) {
 			int len = iarray_read(r);
 			if (r->error || len < 0 || (unsigned)len > r->size - r->pos) {
-				WARNING("invalid sound name section");
 				free(buf);
-				return;
+				return false;
 			}
 			buf = xrealloc(buf, len + 1);
 			for (int k = 0; k < len; k++)
@@ -1236,6 +1338,7 @@ static void load_sound_names(struct iarray_reader *r)
 		}
 	}
 	free(buf);
+	return true;
 }
 
 // The unique ID section (see CURRENT_SAVE_VERSION), for the parts whose
@@ -1262,17 +1365,17 @@ static void save_unique_ids(struct iarray_writer *w, bool save_hidden)
 		iarray_write_at(w, count_pos, count);
 }
 
-// A section that does not read as one is warned about and left.
-static void load_unique_ids(struct iarray_reader *r)
+// A section that does not read as one fails the load.
+static bool load_unique_ids(struct iarray_reader *r)
 {
-	if (r->error || r->pos >= r->size || r->data[r->pos].i != SAVE_UNIQUE_IDS)
-		return;
+	if (r->error)
+		return false;
+	if (r->pos >= r->size || r->data[r->pos].i != SAVE_UNIQUE_IDS)
+		return true;
 	iarray_read(r);
 	int nr = iarray_read(r);
-	if (r->error || nr < 0 || (unsigned)nr > (r->size - r->pos) / 2) {
-		WARNING("invalid unique ID section");
-		return;
-	}
+	if (r->error || nr < 0 || (unsigned)nr > (r->size - r->pos) / 2)
+		return false;
 	for (int i = 0; i < nr; i++) {
 		int no = iarray_read(r);
 		int id = iarray_read(r);
@@ -1280,6 +1383,7 @@ static void load_unique_ids(struct iarray_reader *r)
 		if (parts)
 			parts->unique_id = id;
 	}
+	return true;
 }
 
 // The v14 numeral section (see CURRENT_SAVE_VERSION), for the parts whose
@@ -1319,19 +1423,19 @@ static void save_numerals(struct iarray_writer *w, bool save_hidden)
 		iarray_write_at(w, count_pos, count);
 }
 
-// A section that does not read as one is warned about and left. A numeral
-// of the section is drawn again as its setters draw it (its CG font, the
-// index the record has, is in the save's numeral fonts).
-static void load_numerals(struct iarray_reader *r)
+// A section that does not read as one fails the load. A numeral of the
+// section is drawn again as its setters draw it (its CG font, the index the
+// record has, is in the save's numeral fonts).
+static bool load_numerals(struct iarray_reader *r)
 {
-	if (r->error || r->pos >= r->size || r->data[r->pos].i != SAVE_NUMERALS)
-		return;
+	if (r->error)
+		return false;
+	if (r->pos >= r->size || r->data[r->pos].i != SAVE_NUMERALS)
+		return true;
 	iarray_read(r);
 	int nr = iarray_read(r);
-	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos) {
-		WARNING("invalid numeral section");
-		return;
-	}
+	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos)
+		return false;
 	for (int i = 0; i < nr; i++) {
 		int no = iarray_read(r);
 		int s = iarray_read(r);
@@ -1346,10 +1450,9 @@ static void load_numerals(struct iarray_reader *r)
 		iarray_read_text_style(r, &ts);
 		ts.bold_weight = iarray_read_float(r);
 		if (r->error) {
-			WARNING("invalid numeral section");
 			if (cg_name)
 				free_string(cg_name);
-			return;
+			return false;
 		}
 		struct parts *parts = no > 0 ? parts_try_get(no) : NULL;
 		if (!parts || s < 0 || s >= PARTS_NR_STATES || parts->states[s].type != PARTS_NUMERAL
@@ -1370,6 +1473,7 @@ static void load_numerals(struct iarray_reader *r)
 		num->unknown_type = false;
 		parts_numeral_update(parts, num);
 	}
+	return true;
 }
 
 /* The component's strings are bytes, not character codes. */
@@ -1523,20 +1627,19 @@ static void save_speed_up_disabled(struct iarray_writer *w, bool save_hidden)
 }
 
 // A section that does not read as one fails the load. A number sets only a
-// parts the records made; it never makes one.
-static bool load_speed_up_disabled(struct iarray_reader *r)
+// parts the records made; it never makes one. Without apply, it is only
+// read.
+static bool load_speed_up_disabled(struct iarray_reader *r, bool apply)
 {
 	if (r->error || r->pos >= r->size || r->data[r->pos].i != SAVE_SPEED_UP_DISABLED)
 		return true;
 	iarray_read(r);
 	int nr = iarray_read(r);
-	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos) {
-		WARNING("invalid speed-up section");
+	if (r->error || nr < 0 || (unsigned)nr > r->size - r->pos)
 		return false;
-	}
 	for (int i = 0; i < nr; i++) {
 		int no = iarray_read(r);
-		struct parts *parts = no > 0 ? parts_try_get(no) : NULL;
+		struct parts *parts = apply && no > 0 ? parts_try_get(no) : NULL;
 		if (parts && !parts_is_controller_root(parts))
 			parts->speed_up_disabled = true;
 	}
@@ -1728,6 +1831,60 @@ static bool load_trace_end(bool ok)
 	return ok;
 }
 
+// A load refused before anything was released: the parts, the layers and
+// the queued messages are as they were.
+static bool load_refused(const char *why)
+{
+	WARNING("parts save not loaded (%s); nothing was changed", why);
+	return load_trace_end(false);
+}
+
+// A load that failed after the parts were released (the port's own
+// handling). Nothing of the save is kept but its layers, if any: every parts
+// goes again, the layers come back as the save has them (checked before the
+// release); from v14 on, the update a load ends with runs and the queued
+// messages are dropped. The activity table is not touched (nothing fails
+// once a save's table is in). The script is given false; the original's v14
+// Load (0x540830) also returns false when its read fails (read statically).
+static bool load_failed(int nr, int *ids, int active, const char *why)
+{
+	WARNING("parts save not loaded (%s); only the layers are left", why);
+	parts_release_all();
+	if (parts_multi_controller) {
+		parts_controller_set_stack(nr, ids);
+		if (ain->version >= 14) {
+			ctrl_stack.active = -1;
+			load_controller_finish(active, ids != NULL);
+		} else {
+			ctrl_stack.active = active;
+		}
+	}
+	free(ids);
+	if (ain->version >= 14) {
+		pe_v14_message_reset();
+		PE_UpdateComponent(0);
+	}
+	return load_trace_end(false);
+}
+
+// A numeral font: its type, its CG and twelve widths (save_numeral_fonts).
+#define NUMERAL_FONT_WORDS 14
+// The activity section's mark (pe_v14_activity.c); its length follows it.
+#define SAVE_ACTIVITIES 0x54434150 /* "PACT" */
+
+/*
+ * What a save that cannot be one does (the port's own handling): the
+ * version, the numeral font count, the layer count (0 to the most a stack
+ * holds) and the layer ID section are checked before anything is released;
+ * a version 0 save, written before saves had layers, is not read by a game
+ * with layers. After the release, every count is at most the words left
+ * (each thing counted takes one or more), a loop stops when the data ends,
+ * and then the load fails: a parts record whose state is not one of its
+ * three, or that has a layer's number, an animation of more frames than the
+ * script can set, parents in a loop, and an optional section that does not
+ * read as one. Words after the last section the reader knows are left (a
+ * later build may add one) with a warning.
+ */
 bool PE_Load(struct page **buffer)
 {
 	if (parts_ctrl_trace_on()) {
@@ -1751,6 +1908,39 @@ bool PE_Load(struct page **buffer)
 		WARNING("unrecognized savedata version");
 		return load_trace_end(false);
 	}
+	if (r.error || version < 0)
+		return load_refused("no valid version");
+	if (version == 0 && parts_multi_controller)
+		return load_refused("a version 0 save has no layers");
+
+	// The parts before the release: the fonts' count, the layers.
+	struct iarray_reader head = r;
+	if (version > 1) {
+		int nr_fonts = iarray_read(&head);
+		if (head.error || nr_fonts < 0
+				|| (unsigned)nr_fonts > (head.size - head.pos) / NUMERAL_FONT_WORDS)
+			return load_refused("invalid numeral font count");
+		head.pos += nr_fonts * NUMERAL_FONT_WORDS;
+	}
+	// TODO: once the Rance 9 save format stabilizes, bump save version
+	// and load based on version check
+	int active = -1, nr = 0;
+	int *ids = NULL;
+	if (parts_multi_controller) {
+		active = iarray_read(&head);
+		nr = iarray_read(&head);
+		if (head.error || nr < 0 || nr > PARTS_CONTROLLER_STACK_MAX)
+			return load_refused("invalid layer count");
+		int active_id;
+		int found = load_controller_ids(&head, version, nr, &ids, &active_id);
+		if (found < 0)
+			return load_refused("invalid layer ID section");
+		if (found) {
+			active = active_id;
+			// The records and the optional sections end where it begins.
+			r.size -= nr + 3;
+		}
+	}
 
 	parts_release_all();
 	// v14: the queued messages name parts, delegate indices and unique IDs
@@ -1764,18 +1954,10 @@ bool PE_Load(struct page **buffer)
 	if (version > 1)
 		load_numeral_fonts(&r);
 
-	// TODO: once the Rance 9 save format stabilizes, bump save version
-	// and load based on version check
-	int active = -1;
-	int *ids = NULL;
 	if (parts_multi_controller) {
-		active = iarray_read(&r);
-		int nr = iarray_read(&r);
-		int active_id;
-		ids = load_controller_ids(&r, version, nr, &active_id);
+		iarray_read(&r);	// the active one and the count, read above
+		iarray_read(&r);
 		parts_controller_set_stack(nr, ids);
-		if (ids)
-			active = active_id;
 		if (ain->version >= 14)
 			ctrl_stack.active = -1;	// made the loaded one below
 		else
@@ -1783,58 +1965,68 @@ bool PE_Load(struct page **buffer)
 	}
 
 	int nr_parts = iarray_read(&r);
-	if (nr_parts < 0) {
-		WARNING("invalid parts count");
-		free(ids);
-		return load_trace_end(false);
-	}
+	if (r.error || nr_parts < 0 || (unsigned)nr_parts > r.size - r.pos)
+		return load_failed(nr, ids, active, "invalid parts count");
 
 	for (int i = 0; i < nr_parts; i++) {
-		load_parts(&r, version);
+		const char *why = load_parts(&r, version);
+		if (why)
+			return load_failed(nr, ids, active, why);
 	}
+	if (!load_parents_acyclic())
+		return load_failed(nr, ids, active, "parents in a loop");
 
 	if (version >= 7) {
 		// Applied once the parents are attached (parts_update_component).
 		int nr_hidden = iarray_read(&r);
+		if (r.error || nr_hidden < 0 || (unsigned)nr_hidden > r.size - r.pos)
+			return load_failed(nr, ids, active, "invalid hidden parts list");
 		for (int i = 0; i < nr_hidden; i++) {
-			int no = iarray_read(&r);
-			if (r.error)
-				break;
-			struct parts *parts = parts_try_get(no);
+			struct parts *parts = parts_try_get(iarray_read(&r));
 			if (parts)
 				parts_set_edit_hidden(parts, true);
 		}
 	}
 	if (version >= 8) {
 		int nr_sub = iarray_read(&r);
+		if (r.error || nr_sub < 0 || (unsigned)nr_sub > r.size - r.pos)
+			return load_failed(nr, ids, active, "invalid sub colour parts list");
 		for (int i = 0; i < nr_sub; i++) {
-			int no = iarray_read(&r);
-			if (r.error)
-				break;
-			struct parts *parts = parts_try_get(no);
+			struct parts *parts = parts_try_get(iarray_read(&r));
 			if (parts)
 				parts_set_sub_color_mode(parts, true);
 		}
 	}
+	if (r.error)
+		return load_failed(nr, ids, active, "the data ends in the records");
 	if (ain->version >= 14) {
-		load_cg_deforms(&r);
-		if (!load_wheelable(&r)) {
-			free(ids);
-			return load_trace_end(false);
+		if (!load_cg_deforms(&r))
+			return load_failed(nr, ids, active, "invalid CG deform section");
+		if (!load_wheelable(&r))
+			return load_failed(nr, ids, active, "invalid wheel flag section");
+		if (!load_sound_names(&r))
+			return load_failed(nr, ids, active, "invalid sound name section");
+		if (!load_unique_ids(&r))
+			return load_failed(nr, ids, active, "invalid unique ID section");
+		if (!load_numerals(&r))
+			return load_failed(nr, ids, active, "invalid numeral section");
+		if (!load_user_components(&r))
+			return load_failed(nr, ids, active, "invalid user component section");
+		// The speed-up section, after the activity section, is read before
+		// the activity table is replaced.
+		struct iarray_reader ahead = r;
+		if (ahead.pos + 1 < ahead.size && ahead.data[ahead.pos].i == SAVE_ACTIVITIES) {
+			unsigned len = ahead.data[ahead.pos + 1].i;
+			ahead.pos = len <= ahead.size - ahead.pos - 2 ? ahead.pos + 2 + len : ahead.size;
 		}
-		load_sound_names(&r);
-		load_unique_ids(&r);
-		load_numerals(&r);
-		if (!load_user_components(&r) || !pe_v14_activity_load(&r)) {
-			WARNING("invalid activity or component section");
-			free(ids);
-			return load_trace_end(false);
-		}
-		if (!load_speed_up_disabled(&r)) {
-			free(ids);
-			return load_trace_end(false);
-		}
+		if (!load_speed_up_disabled(&ahead, false))
+			return load_failed(nr, ids, active, "invalid speed-up section");
+		if (!pe_v14_activity_load(&r))
+			return load_failed(nr, ids, active, "invalid activity section");
+		load_speed_up_disabled(&r, true);	// read above, the same words
 	}
+	if (r.pos < r.size)
+		WARNING("parts save: %u words after the sections are not read", r.size - r.pos);
 	// (the controller ID section follows the lists; it was read first)
 	if (parts_multi_controller && ain->version >= 14) {
 		load_controller_finish(active, ids != NULL);

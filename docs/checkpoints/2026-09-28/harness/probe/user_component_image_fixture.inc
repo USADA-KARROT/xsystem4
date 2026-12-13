@@ -1,8 +1,8 @@
 /* Checks for user-component properties across PartsEngine Save/Load.
  *
- * Requires parts_image_fixture.inc to be included first. These are proposed
- * port expectations for investigation. Native component field semantics
- * and addresses are to be checked against the separate static research.
+ * Requires parts_image_fixture.inc to be included first. These are the
+ * port's expectations; how the original keeps these component fields is
+ * not established here.
  * PI's ci_setup, br_box, pi_array, pi_save, pi_load and pi_fork are reused.
  * All component names, keys and values here are synthetic.
  * UCI1 checks two names, several independent key/value pairs and post-load
@@ -14,8 +14,8 @@
  * v14 user-component fields and has no PSUC mark. UCI8 checks that
  * SaveWithoutHideParts applies the main parts record's visible/hidden filter
  * to the associated user-component data as well.
- * An image produced by the old writer was not retained here and still needs
- * a separate real old-writer/new-reader test.
+ * Compatibility with images written by earlier builds is not tested
+ * here.
  */
 
 static int uci_failures;
