@@ -417,6 +417,19 @@ void asset_sound_info_load(void)
 	}
 }
 
+bool asset_for_each_name(enum asset_type type, void (*fn)(struct string *name, void *user), void *user)
+{
+	if (!assets[type] || assets[type]->load_archive != afa_load_archive)
+		return false;
+	struct asset_manager_afa *manager = (struct asset_manager_afa *)assets[type];
+	for (int i = 0; i < MAX_ARCHIVES && manager->archives[i]; i++) {
+		struct afa_archive *ar = manager->archives[i];
+		for (uint32_t f = 0; f < ar->nr_files; f++)
+			fn(ar->files[f].name, user);
+	}
+	return true;
+}
+
 static bool sound_info_lookup(enum asset_type type, const char *name, size_t len, struct sound_info *out)
 {
 	struct sound_info_map *map = &sound_info_maps[type];

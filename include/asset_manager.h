@@ -21,6 +21,7 @@
 
 struct archive;
 struct archive_data;
+struct string;
 struct cg;
 struct cg_metrics;
 
@@ -44,6 +45,9 @@ bool asset_exists_by_name(enum asset_type type, const char *name, int *id_out);
 struct archive_data *asset_get(enum asset_type type, int no);
 struct archive_data *asset_get_by_name(enum asset_type type, const char *name, int *id_out);
 struct archive *asset_get_archive(enum asset_type type);
+// Calls fn with the name of every member of the AFA archives open for a type,
+// newest archive first. False when the type has no AFA archives.
+bool asset_for_each_name(enum asset_type type, void (*fn)(struct string *name, void *user), void *user);
 
 // v14 sound groups: a sound's row in its archive's timemap (SoundInfo).
 struct sound_info {
