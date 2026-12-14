@@ -141,6 +141,13 @@ void vm_stack_trace(void);
 int vm_call_stack_fnos(int *out, int max);
 _Noreturn void _vm_error(const char *fmt, ...);
 _Noreturn void vm_exit(int code);
+// Waits for an engine image still being written in the background (resume.c);
+// `at` names the caller for the opt-in diagnostics. Returns at once when there
+// is none, and on the writing thread itself.
+void vm_wait_image_writes(const char *at);
+// The same, only when `name` (a file in the save folder) is the image being
+// written.
+void vm_wait_image_write_of(const char *name, const char *at);
 _Noreturn void vm_reset(void);
 void vm_reset_runtime_state(void);
 

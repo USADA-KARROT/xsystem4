@@ -28,7 +28,14 @@
  *                      notch back (the inputs that go on in a dialogue; not
  *                      Space or the wheel forward) was taken (a menu's line
  *                      has no call stack)
- * Each of the last two is printed once per wait, the dialogue's with the call
+ *  STAGE2_SNAP         each engine image in the rsm format (resume.c): the
+ *                      call's time, the copy of the VM's state in it, its
+ *                      pages, written in the call (way=sync, with the size)
+ *                      or on the background thread (way=bg)
+ *  STAGE2_SNAP_BG      an image written in the background, when it is
+ *                      waited for: the thread's time, the size, ok
+ *  STAGE2_SNAP_WAIT    a wait for that write that found it still going
+ * Each of STAGE2_MSG_SLOW and STAGE2_CLICK_WAIT is printed once per wait, the dialogue's with the call
  * stack. Their times are the sum of the intervals between presents (the
  * frame clock), which is the wall clock at each present.
  *
@@ -213,6 +220,35 @@ void perf_trace_file_write(const char *path, uint64_t ticks)
 		frame.writes[i].ticks = ticks;
 	}
 	errno = saved_errno;
+}
+
+void perf_trace_snapshot(const char *file, bool background, uint64_t ticks, uint64_t conv_ticks, int pages,
+		int heap, long long bytes, bool ok)
+{
+	if (!perf_trace_on())
+		return;
+	if (background)
+		NOTICE("STAGE2_SNAP t_ms=%llu file=%s way=bg main_ms=%.1f conv_ms=%.1f pages=%d heap=%d",
+				(unsigned long long)SDL_GetTicks64(), file, ms(ticks), ms(conv_ticks), pages, heap);
+	else
+		NOTICE("STAGE2_SNAP t_ms=%llu file=%s way=sync main_ms=%.1f conv_ms=%.1f pages=%d heap=%d out=%lld ok=%d",
+				(unsigned long long)SDL_GetTicks64(), file, ms(ticks), ms(conv_ticks), pages, heap, bytes, ok);
+}
+
+void perf_trace_snapshot_done(const char *file, uint64_t ticks, long long bytes, bool ok)
+{
+	if (!perf_trace_on())
+		return;
+	NOTICE("STAGE2_SNAP_BG t_ms=%llu file=%s bg_ms=%.1f out=%lld ok=%d", (unsigned long long)SDL_GetTicks64(),
+			file, ms(ticks), bytes, ok);
+}
+
+void perf_trace_snapshot_wait(const char *at, const char *file, uint64_t ticks)
+{
+	if (!perf_trace_on())
+		return;
+	NOTICE("STAGE2_SNAP_WAIT t_ms=%llu at=%s file=%s waited_ms=%.1f", (unsigned long long)SDL_GetTicks64(), at,
+			file, ms(ticks));
 }
 
 static void mode_key(const char *key)

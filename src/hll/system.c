@@ -579,8 +579,12 @@ void *system_select_function(const struct ain_hll_function *f, void *dflt)
 }
 
 // [17] ExistSaveFile(fileName) -> bool
+// This and the next two wait for an engine image still being written in the
+// background (resume.c) when they name that file: it is there, whole, once
+// the write is done. Other files do not wait.
 static bool system_ExistSaveFile(struct string *fileName)
 {
+	vm_wait_image_write_of(fileName->text, "ExistSaveFile");
 	char *path = savedir_path(fileName->text);
 	bool exists = file_exists(path);
 	free(path);
@@ -590,6 +594,7 @@ static bool system_ExistSaveFile(struct string *fileName)
 // [18] DeleteSaveFile
 static bool system_DeleteSaveFile(struct string *fileName)
 {
+	vm_wait_image_write_of(fileName->text, "DeleteSaveFile");
 	char *path = savedir_path(fileName->text);
 	int result = remove(path);
 	save_delete_trace("system.DeleteSaveFile", path, result == 0);
@@ -600,6 +605,8 @@ static bool system_DeleteSaveFile(struct string *fileName)
 // [19] CopySaveFile
 static bool system_CopySaveFile(struct string *dest, struct string *src)
 {
+	vm_wait_image_write_of(src->text, "CopySaveFile");
+	vm_wait_image_write_of(dest->text, "CopySaveFile");
 	char *src_path = savedir_path(src->text);
 	char *dest_path = savedir_path(dest->text);
 	bool ok = false;

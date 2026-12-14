@@ -6940,8 +6940,10 @@ _Noreturn void _vm_error(const char *fmt, ...)
 
 	dbg_repl(DBG_STOP_ERROR, msg);
 	// sys_exit is _exit, so atexit handlers never run: finish a pending
-	// test-mode screenshot (XSYS4_SCREENSHOT_DIR) here.
+	// test-mode screenshot (XSYS4_SCREENSHOT_DIR) here, and an engine image
+	// still being written.
 	gfx_wait_pixels_writes();
+	vm_wait_image_writes("exit");
 	sys_exit(1);
 }
 
@@ -6958,8 +6960,10 @@ void vm_sleep(int ms)
 _Noreturn void vm_exit(int code)
 {
 	// sys_exit is _exit (atexit handlers never run): finish a pending
-	// test-mode screenshot (XSYS4_SCREENSHOT_DIR) first.
+	// test-mode screenshot (XSYS4_SCREENSHOT_DIR) and an engine image still
+	// being written first.
 	gfx_wait_pixels_writes();
+	vm_wait_image_writes("exit");
 	vm_free();
 #ifdef DEBUG_HEAP
 	for (size_t i = 0; i < heap_size; i++) {

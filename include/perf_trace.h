@@ -64,6 +64,20 @@ void perf_trace_read_skip(bool on);
  * was not laid out again. Counted per 5 s window. */
 void perf_trace_set_text(bool kept);
 
+/* An engine image written in the rsm format (resume.c), every one, on the
+ * thread that asked for it: its file's base name, whether the rest of it is
+ * written in the background, the call's time, the copy of the VM's state in
+ * it, the heap pages in the copy and the heap's slots; for an image written
+ * in the call, its size (-1 if none) and whether it was written. */
+void perf_trace_snapshot(const char *file, bool background, uint64_t ticks, uint64_t conv_ticks, int pages,
+		int heap, long long bytes, bool ok);
+/* An image written in the background, when it is waited for: the thread's
+ * time, the size (-1 if none) and whether it was written. */
+void perf_trace_snapshot_done(const char *file, uint64_t ticks, long long bytes, bool ok);
+/* A wait (vm_wait_image_writes) that found the write still going: where
+ * (at), and how long it waited. */
+void perf_trace_snapshot_wait(const char *at, const char *file, uint64_t ticks);
+
 /* One present: interval since the previous one and the swap's own time. */
 void perf_trace_presented(uint64_t interval, uint64_t swap);
 /* When video.c closes a 5 s window: the fields appended to its STAGE2_PERF

@@ -22,6 +22,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <SDL.h>
 #include "cJSON.h"
 
 #include "system4.h"
@@ -32,6 +35,7 @@
 #include "system4/string.h"
 
 #include "input.h"
+#include "perf_trace.h"
 #include "savedata.h"
 #include "vm.h"
 #include "vm/heap.h"
@@ -663,9 +667,12 @@ static bool image_write_finish(FILE *fp, bool ok, const char *tmp, const char *f
 	return ok;
 }
 
-static int save_rsave_image(const char *key, const char *path)
+struct snapshot_trace;
+static struct rsave *traced_image_to_rsave(const char *key, struct snapshot_trace *trace);
+
+static int save_rsave_image(const char *key, const char *path, struct snapshot_trace *trace)
 {
-	struct rsave *save = vm_image_to_rsave(key);
+	struct rsave *save = traced_image_to_rsave(key, trace);
 	if (!save)
 		return 0;
 	char *full_path = savedir_path(path);
@@ -715,14 +722,326 @@ static int save_json_image(const char *key, const char *path)
 	return ok;
 }
 
+/*
+ * Snapshots written in the background.
+ *
+ * The script writes an image of its own at each step on the map, at the start
+ * of a battle and before a replay, and goes on at once. Late in a game such an
+ * image has half a million heap pages, and compressing, encrypting and writing
+ * it took most of the 200-240 ms of the call, all in the frame it was made in.
+ * For the files in background_images the call makes only the copy of the VM's
+ * state (struct rsave: a deep copy, nothing in it points into the heap or the
+ * ain); a thread does the rest as save_rsave_image does it (rsave_write, the
+ * temporary file and the rename, rsave_free), so the file is the same, byte
+ * for byte. The call reports the image written; a write that fails is logged
+ * later (see below).
+ *
+ * Every other image (the player's saves, the automatic saves, the text format)
+ * is written where it is asked for: the save screen looks at the file at once,
+ * and a save that fails is told to the player then.
+ *
+ * One write at a time: a new image waits for the one before (both may go
+ * through the same temporary file). Reading an image or its comments and
+ * writing comments wait for it first (vm_wait_image_writes);
+ * system.ExistSaveFile, DeleteSaveFile and CopySaveFile wait only when they
+ * name the file being written (vm_wait_image_write_of), since the script asks
+ * about other saves right after each snapshot. Every way the engine ends waits:
+ * vm_exit, VM errors, sys_error's handler and the end of main (sys_exit is
+ * _exit and skips atexit handlers; the atexit registration only covers a plain
+ * exit()). A kill signal or a crash loses the write in progress and leaves the
+ * file before it whole, as a write that fails does.
+ *
+ * The thread logs nothing and touches nothing of the VM: what went wrong is
+ * kept in the job and logged by the thread that waits for it, with the
+ * warnings save_rsave_image gives. After a write that failed, every image is
+ * written where it is asked for, so that the script is told of the next
+ * failure. XSYS4_SYNC_SNAPSHOTS (set, not empty, not "0") writes every image
+ * where it is asked for.
+ *
+ * With XSYS4_STAGE2_PERF (perf_trace.h) each rsm image gives a STAGE2_SNAP
+ * line, one written in the background a STAGE2_SNAP_BG line when it is
+ * waited for, and a wait that found the write still going a STAGE2_SNAP_WAIT
+ * line.
+ */
+
+// The script's snapshots, by base name (the script numbers them).
+static const char *const background_images[] = {
+	"100.asd",	// the start of a battle; read back to retry a lost battle
+	"102.asd",	// before a replay; read back when it ends
+	"103.asd",	// steps and screens on the map; read back to retry from the map
+};
+
+struct snapshot_trace {
+	uint64_t conv;	// the copy of the VM's state (vm_image_to_rsave)
+	int pages;	// heap pages in it
+	int heap;	// heap slots
+};
+
+enum image_job_event {
+	IMAGE_JOB_IN_PLACE,	// the temporary file may not be made: in place
+	IMAGE_JOB_OPEN,
+	IMAGE_JOB_WRITE,
+	IMAGE_JOB_CLOSE,
+	IMAGE_JOB_RENAME,
+};
+
+struct image_job {
+	struct rsave *save;	// freed by the thread
+	char *full_path;
+	char *tmp_path;		// "<file>.xs4tmp" (the file itself on Windows)
+	// Set by the thread.
+	bool in_place;
+	struct { enum image_job_event what; int err; } events[5];
+	int nr_events;
+	enum savefile_error write_error;
+	long long bytes;
+	bool ok;
+	uint64_t ticks;
+	SDL_atomic_t done;
+};
+
+static SDL_Thread *image_thread;
+static struct image_job *image_job;
+static bool image_writes_failed;
+
+static const char *path_base(const char *path)
+{
+	const char *base = path;
+	for (const char *p = path; *p; p++) {
+		if (*p == '/' || *p == '\\')
+			base = p + 1;
+	}
+	return base;
+}
+
+static bool image_in_background(const char *path)
+{
+	if (image_writes_failed)
+		return false;
+	const char *off = getenv("XSYS4_SYNC_SNAPSHOTS");
+	if (off && *off && strcmp(off, "0"))
+		return false;
+	const char *base = path_base(path);
+	for (size_t i = 0; i < sizeof background_images / sizeof background_images[0]; i++) {
+		if (!strcasecmp(base, background_images[i]))
+			return true;
+	}
+	return false;
+}
+
+static struct rsave *traced_image_to_rsave(const char *key, struct snapshot_trace *trace)
+{
+	if (!trace)
+		return vm_image_to_rsave(key);
+	uint64_t start = perf_trace_now();
+	struct rsave *save = vm_image_to_rsave(key);
+	trace->conv = perf_trace_now() - start;
+	trace->pages = 0;
+	trace->heap = save ? save->nr_heap_objs : 0;
+	for (int i = 0; i < trace->heap; i++) {
+		if (save->heap[i] != (void*)rsave_null)
+			trace->pages++;
+	}
+	return save;
+}
+
+static void image_job_event(struct image_job *job, enum image_job_event what, int err)
+{
+	if (job->nr_events < (int)(sizeof job->events / sizeof job->events[0])) {
+		job->events[job->nr_events].what = what;
+		job->events[job->nr_events].err = err;
+		job->nr_events++;
+	}
+}
+
+// The thread: save_rsave_image from the open on, with image_write_open's and
+// image_write_finish's steps, the warnings kept for image_job_report.
+static int image_job_main(void *data)
+{
+	struct image_job *job = data;
+	uint64_t start = SDL_GetPerformanceCounter();
+	const char *tmp = job->tmp_path;
+	FILE *fp = file_open_utf8(tmp, "wb");
+	int err = errno;
+	if (!fp && strcmp(tmp, job->full_path) && (err == EACCES || err == EPERM || err == EROFS)) {
+		image_job_event(job, IMAGE_JOB_IN_PLACE, err);
+		job->in_place = true;
+		tmp = job->full_path;
+		fp = file_open_utf8(tmp, "wb");
+		err = errno;
+	}
+	if (!fp) {
+		image_job_event(job, IMAGE_JOB_OPEN, err);
+	} else {
+		job->write_error = rsave_write(job->save, fp, true, 1);
+		bool ok = job->write_error == SAVEFILE_SUCCESS;
+		if (!ok)
+			image_job_event(job, IMAGE_JOB_WRITE, 0);
+		long long bytes = ftello(fp);
+		if (fclose(fp)) {
+			image_job_event(job, IMAGE_JOB_CLOSE, errno);
+			ok = false;
+		}
+		if (strcmp(tmp, job->full_path)) {
+			if (ok && rename(tmp, job->full_path)) {
+				image_job_event(job, IMAGE_JOB_RENAME, errno);
+				ok = false;
+			}
+			if (!ok)
+				remove(tmp);
+		}
+		job->ok = ok;
+		job->bytes = ok ? bytes : -1;
+	}
+	rsave_free(job->save);
+	job->save = NULL;
+	job->ticks = SDL_GetPerformanceCounter() - start;
+	SDL_AtomicSet(&job->done, 1);
+	return 0;
+}
+
+// On the thread that waited: the warnings save_rsave_image gives, in order.
+static void image_job_report(struct image_job *job)
+{
+	const char *tmp = job->in_place ? job->full_path : job->tmp_path;
+	for (int i = 0; i < job->nr_events; i++) {
+		int err = job->events[i].err;
+		switch (job->events[i].what) {
+		case IMAGE_JOB_IN_PLACE:
+			WARNING("Failed to open save file %s: %s; writing %s in place", display_utf0(job->tmp_path),
+					strerror(err), display_utf1(job->full_path));
+			break;
+		case IMAGE_JOB_OPEN:
+			WARNING("Failed to open save file %s: %s", display_utf0(tmp), strerror(err));
+			break;
+		case IMAGE_JOB_WRITE:
+			WARNING("Failed to write save file: %s", savefile_strerror(job->write_error));
+			break;
+		case IMAGE_JOB_CLOSE:
+			WARNING("Failed to write save file %s: fclose: %s", display_utf0(tmp), strerror(err));
+			break;
+		case IMAGE_JOB_RENAME:
+			WARNING("Failed to replace save file %s: %s", display_utf0(job->full_path), strerror(err));
+			break;
+		}
+	}
+	const char *base = path_base(job->full_path);
+	perf_trace_snapshot_done(base, job->ticks, job->bytes, job->ok);
+	if (!job->ok) {
+		WARNING("Snapshot %s was not written (in the background); images are written where they are asked for from now on",
+				display_utf0(base));
+		image_writes_failed = true;
+	}
+}
+
+static void image_job_free(struct image_job *job)
+{
+	if (job->save)
+		rsave_free(job->save);
+	free(job->full_path);
+	free(job->tmp_path);
+	free(job);
+}
+
+void vm_wait_image_writes(const char *at)
+{
+	// An error on the writing thread itself must not wait for itself.
+	if (!image_thread || SDL_GetThreadID(image_thread) == SDL_ThreadID())
+		return;
+	struct image_job *job = image_job;
+	bool running = !SDL_AtomicGet(&job->done);
+	uint64_t start = perf_trace_now();
+	SDL_WaitThread(image_thread, NULL);
+	image_thread = NULL;
+	image_job = NULL;
+	if (running)
+		perf_trace_snapshot_wait(at, path_base(job->full_path), perf_trace_now() - start);
+	image_job_report(job);
+	image_job_free(job);
+}
+
+/*
+ * Waits for the image being written in the background only when `name` (a
+ * file in the save folder) is that image: the files are compared by base name
+ * and without regard to case (the save folder may be on a file system that
+ * does not tell case apart), so a name that might be the same file waits.
+ */
+void vm_wait_image_write_of(const char *name, const char *at)
+{
+	if (!image_thread || SDL_GetThreadID(image_thread) == SDL_ThreadID())
+		return;
+	char *full_path = savedir_path(name);
+	bool same = !strcasecmp(path_base(full_path), path_base(image_job->full_path));
+	free(full_path);
+	if (same)
+		vm_wait_image_writes(at);
+}
+
+static void wait_image_writes_at_exit(void)
+{
+	vm_wait_image_writes("exit");
+}
+
+// The copy of the VM's state here, the rest on the thread (true: the image
+// is being written; the image is reported written).
+static int save_rsave_image_background(const char *key, const char *path, struct snapshot_trace *trace)
+{
+	static bool at_exit_registered = false;
+	struct rsave *save = traced_image_to_rsave(key, trace);
+	if (!save)
+		return 0;
+	if (!at_exit_registered) {
+		atexit(wait_image_writes_at_exit);
+		at_exit_registered = true;
+	}
+	struct image_job *job = xcalloc(1, sizeof(struct image_job));
+	job->save = save;
+	job->full_path = savedir_path(path);
+	job->tmp_path = image_write_path(job->full_path);
+	SDL_AtomicSet(&job->done, 0);
+	image_job = job;
+	image_thread = SDL_CreateThread(image_job_main, "xsys4-image-write", job);
+	if (image_thread)
+		return 1;
+	// No thread: written here, and reported as it went.
+	image_job = NULL;
+	image_job_main(job);
+	image_job_report(job);
+	int ok = job->ok;
+	image_job_free(job);
+	return ok;
+}
+
 int vm_save_image(const char *key, const char *path)
 {
 	vm_resume_trace("save", path);
+	vm_wait_image_writes("save");
 	int ok = 0;
 	switch (config.save_format) {
-	case SAVE_FORMAT_RSM:
-		ok = save_rsave_image(key, path);
+	case SAVE_FORMAT_RSM: {
+		struct snapshot_trace trace = {0};
+		struct snapshot_trace *t = perf_trace_on() ? &trace : NULL;
+		uint64_t start = t ? perf_trace_now() : 0;
+		bool background = image_in_background(path);
+		if (background)
+			ok = save_rsave_image_background(key, path, t);
+		else
+			ok = save_rsave_image(key, path, t);
+		// No thread could be made: the image was written here.
+		if (background && !image_thread)
+			background = false;
+		if (t) {
+			uint64_t ticks = perf_trace_now() - start;
+			long long bytes = -1;
+			struct stat st;
+			char *full_path = savedir_path(path);
+			if (!background && ok && !stat(full_path, &st))
+				bytes = st.st_size;
+			free(full_path);
+			perf_trace_snapshot(path_base(path), background, ticks, t->conv, t->pages, t->heap, bytes, ok);
+		}
 		break;
+	}
 	case SAVE_FORMAT_JSON:
 		ok = save_json_image(key, path);
 		break;
@@ -1756,6 +2075,7 @@ static struct page *load_rsave_image_comments(const char *key, const char *path,
 
 struct page *vm_load_image_comments(const char *key, const char *path, int *success)
 {
+	vm_wait_image_writes("read-comments");
 	// First, try to read as a rsave.
 	enum savefile_error error;
 	struct page *page = load_rsave_image_comments(key, path, &error);
@@ -1853,6 +2173,7 @@ static int write_json_image_comments(const char *key, const char *path, struct p
 
 int vm_write_image_comments(const char *key, const char *path, struct page *comments)
 {
+	vm_wait_image_writes("write-comments");
 	switch (config.save_format) {
 	case SAVE_FORMAT_RSM:
 		return write_rsave_image_comments(key, path, comments);
@@ -1870,6 +2191,7 @@ int vm_write_image_comments(const char *key, const char *path, struct page *comm
  */
 bool vm_load_image(const char *key, const char *path)
 {
+	vm_wait_image_writes("load");
 	char *own_key = xstrdup(key), *own_path = xstrdup(path);
 	bool loaded = load_image(own_key, own_path);
 	input_trace_file("image-read", own_path, loaded);

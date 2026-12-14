@@ -479,8 +479,10 @@ static void error_handler(const char *msg)
 	// Errors are already logged to stderr by sys_verror.
 	(void)msg;
 	// sys_error ends in sys_exit (_exit): finish a pending test-mode
-	// screenshot (XSYS4_SCREENSHOT_DIR) first.
+	// screenshot (XSYS4_SCREENSHOT_DIR) and an engine image still being
+	// written first.
 	gfx_wait_pixels_writes();
+	vm_wait_image_writes("exit");
 }
 
 static void sigsegv_handler(int sig)
@@ -756,5 +758,6 @@ int main(int argc, char *argv[])
 	perf_trace_init();
 	int rc = vm_execute_ain(ain);
 	gfx_wait_pixels_writes();
+	vm_wait_image_writes("exit");
 	sys_exit(rc);
 }
