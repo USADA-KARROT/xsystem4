@@ -15,6 +15,7 @@
  */
 
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "system4/string.h"
@@ -230,8 +231,9 @@ int ADVLogList_GetADVLogVoiceLast(int log_no)
 
 bool ADVLogList_Save(struct page **iarray)
 {
-	// v14: Save can receive invalid/NULL page references during auto-save.
-	// Return true (success) without serializing — save not needed for playback.
+	// v14 declares Save and Load with a wrap<array<int>> argument, which is
+	// linked to AnteaterADVEngine_v14_Save and _Load (PreLink). Behind any
+	// other v14 declaration this one keeps returning true without writing.
 	if (!iarray || ain->version >= 14) {
 		return true;
 	}
@@ -632,11 +634,8 @@ static void AnteaterADVEngine_v14_AddNewPage(void)
  * exists is drawn in the voice font and plays it when clicked
  * (CBackLogUnit@IsExistVoice). The original's GetADVLogVoice (0x447240) does
  * not check the index; here one out of range gives "".
- * Nothing of the log is saved in v14: Save returns true without writing and
- * Load returns false without reading or clearing (see both above), so the
- * pages and their voices are the ones in memory before a load. What the
- * original's Save and Load (cases 13 and 14, 0x4479c0 and 0x447b60) keep was
- * not read. */
+ * Save and Load keep the pages and their voices in a format of this port
+ * (AnteaterADVEngine_v14_Save below). */
 static void AnteaterADVEngine_v14_AddVoice(struct string *voice_name, struct string *voice_filter)
 {
 	if (!enabled)
@@ -677,6 +676,292 @@ static struct string *AnteaterADVEngine_v14_GetADVLogVoiceFilter(int log_no, int
 	if (index < 0 || (unsigned)index >= log->nr_voice_names)
 		return string_ref(&EMPTY_STRING);
 	return string_ref(log->voice_filters[index]);
+}
+
+/*
+ * v14: bool Save(wrap<array<int>>) and bool Load(wrap<array<int>>). The
+ * scripts save the backlog before each resume image (into a member of the
+ * global object) and with each save file (LocalGame.BacklogBackup), and load
+ * it back after a resume image is read and when a save is loaded. A false
+ * from Load after a resume image is reported with system.Error; the result
+ * of the other Load is not looked at. The format is this port's own (the
+ * original's was not read), one int per word:
+ *   magic 'XALG', version, number of words, checksum of the words after it,
+ *   enabled flag, number of pages (0: no log), then per page from the
+ *   oldest: number of lines, the lines; number of voice numbers, the
+ *   numbers; number of voices, each voice's name and filter name.
+ * A string is its length in bytes followed by its bytes, four to a word,
+ * little-endian. Load reads the whole array into new pages before it
+ * changes anything: an array that is not such a save, or is cut short, or
+ * has a count past the limits below, gives false and leaves the backlog as
+ * it was. An array with no elements (what a build that did not save the
+ * backlog left), a slot with no page or a box that holds nothing gives true
+ * and leaves it as it was too.
+ * Save always gives true, so that writing a resume image never reports an
+ * error; a backlog past the limits (which the buffer does not reach in
+ * play) is saved as an empty array.
+ * The argument is the caller's array slot, as the FFI passes a wrap of an
+ * array: a struct member's array, a local array that may have no page yet,
+ * or a one-slot wrap box (the slot rule of PartsEngine's Save).
+ */
+#define V14_LOG_MAGIC    0x474c4158 // 'X' 'A' 'L' 'G'
+#define V14_LOG_VERSION  1
+#define V14_LOG_HEADER   4
+#define V14_LOG_MAX_WORDS     (1 << 24)
+#define V14_LOG_MAX_LINES     10000
+#define V14_LOG_MAX_VOICES    10000
+#define V14_LOG_MAX_STRING    (1 << 20)
+
+// The array's slot; 0 for a box that holds nothing (only when not making
+// one), -1 for an argument that is not an array.
+static int v14_log_slot(int slot, bool make)
+{
+	if (slot <= 0 || (size_t)slot >= heap_size || heap[slot].type != VM_PAGE)
+		return -1;
+	struct page *page = heap[slot].page;
+	if (!page || page->type == ARRAY_PAGE)
+		return slot;
+	if (page->type != STRUCT_PAGE || page->index != -1 || page->nr_vars != 1)
+		return -1;
+	int inner = page->values[0].i;
+	if (inner > 0 && (size_t)inner < heap_size && heap[inner].type == VM_PAGE
+	    && (!heap[inner].page || heap[inner].page->type == ARRAY_PAGE))
+		return inner;
+	if (inner > 0)
+		return -1;
+	if (!make)
+		return 0;	// a box that holds nothing
+	inner = heap_alloc_slot(VM_PAGE);
+	wrap_set_slot(slot, 0, inner);
+	heap_unref(inner);	// the box holds the only reference
+	return inner;
+}
+
+// The checksum is FNV-1a over the bytes of the words, little-endian.
+#define V14_LOG_HASH_START 2166136261u
+
+static uint32_t v14_log_hash(uint32_t h, int word)
+{
+	for (int b = 0; b < 4; b++) {
+		h ^= ((uint32_t)word >> (b * 8)) & 0xff;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static bool v14_log_write_string(struct iarray_writer *w, struct string *s)
+{
+	int len = s ? s->size : 0;
+	if (len < 0 || len > V14_LOG_MAX_STRING)
+		return false;
+	iarray_write(w, len);
+	for (int i = 0; i < len; i += 4) {
+		uint32_t word = 0;
+		for (int b = 0; b < 4 && i + b < len; b++)
+			word |= (uint32_t)(uint8_t)s->text[i + b] << (b * 8);
+		iarray_write(w, (int)word);
+	}
+	return true;
+}
+
+static bool v14_log_write(struct iarray_writer *w)
+{
+	iarray_write(w, V14_LOG_MAGIC);
+	iarray_write(w, V14_LOG_VERSION);
+	iarray_write(w, 0); // number of words
+	iarray_write(w, 0); // checksum
+	iarray_write(w, enabled ? 1 : 0);
+	int nr_pages = logs ? ADVLogList_GetNumofADVLog() : 0;
+	iarray_write(w, nr_pages);
+	for (int p = 0; p < nr_pages; p++) {
+		struct adv_log *log = &logs[(log_first + p) % LOG_BUFFER_SIZE];
+		if (log->nr_lines > V14_LOG_MAX_LINES || log->nr_voices > V14_LOG_MAX_VOICES
+		    || log->nr_voice_names > V14_LOG_MAX_VOICES)
+			return false;
+		iarray_write(w, log->nr_lines);
+		for (unsigned i = 0; i < log->nr_lines; i++) {
+			if (!v14_log_write_string(w, log->lines[i]))
+				return false;
+		}
+		iarray_write(w, log->nr_voices);
+		for (unsigned i = 0; i < log->nr_voices; i++)
+			iarray_write(w, log->voices[i]);
+		iarray_write(w, log->nr_voice_names);
+		for (unsigned i = 0; i < log->nr_voice_names; i++) {
+			if (!v14_log_write_string(w, log->voice_names[i])
+			    || !v14_log_write_string(w, log->voice_filters[i]))
+				return false;
+		}
+		if (w->size > V14_LOG_MAX_WORDS)
+			return false;
+	}
+	if (w->size > V14_LOG_MAX_WORDS)
+		return false;
+	iarray_write_at(w, 2, w->size);
+	uint32_t h = V14_LOG_HASH_START;
+	for (unsigned i = V14_LOG_HEADER; i < w->size; i++)
+		h = v14_log_hash(h, w->data[i]);
+	iarray_write_at(w, 3, (int)h);
+	return true;
+}
+
+static bool AnteaterADVEngine_v14_Save(int slot)
+{
+	int array = v14_log_slot(slot, true);
+	if (array < 0) {
+		WARNING("AnteaterADVLogList.Save: argument %d is not an array", slot);
+		return true;
+	}
+	struct iarray_writer w;
+	iarray_init_writer(&w, NULL);
+	if (!v14_log_write(&w)) {
+		WARNING("AnteaterADVLogList.Save: the backlog is past the limits; saved empty");
+		w.size = 0;
+	}
+	struct page *buf = iarray_to_page(&w);
+	iarray_free_writer(&w);
+	struct page *old = heap[array].page;
+	heap_set_page(array, buf);
+	if (old) {
+		delete_page_vars(old);
+		free_page(old);
+	}
+	if (adv_trace())
+		NOTICE("S2 backlog save pages=%d words=%d", logs ? ADVLogList_GetNumofADVLog() : 0, buf->nr_vars);
+	return true;
+}
+
+struct v14_log_reader {
+	const union vm_value *v;
+	unsigned size;
+	unsigned pos;
+	bool error;
+};
+
+static int v14_log_read(struct v14_log_reader *r)
+{
+	if (r->pos >= r->size) {
+		r->error = true;
+		return 0;
+	}
+	return r->v[r->pos++].i;
+}
+
+static int v14_log_read_count(struct v14_log_reader *r, int max)
+{
+	int n = v14_log_read(r);
+	if (n < 0 || n > max)
+		r->error = true;
+	return r->error ? 0 : n;
+}
+
+static struct string *v14_log_read_string(struct v14_log_reader *r)
+{
+	int len = v14_log_read_count(r, V14_LOG_MAX_STRING);
+	if (r->error || (unsigned)(len + 3) / 4 > r->size - r->pos) {
+		r->error = true;
+		return NULL;
+	}
+	struct string *s = make_string("", 0);
+	if (len) {
+		char *bytes = xmalloc(len);
+		for (int i = 0; i < len; i++)
+			bytes[i] = ((uint32_t)r->v[r->pos + i / 4].i >> ((i % 4) * 8)) & 0xff;
+		free_string(s);
+		s = make_string(bytes, len);
+		free(bytes);
+	}
+	r->pos += (len + 3) / 4;
+	return s;
+}
+
+static bool AnteaterADVEngine_v14_Load(int slot)
+{
+	int array = v14_log_slot(slot, false);
+	if (array < 0) {
+		WARNING("AnteaterADVLogList.Load: argument %d is not an array", slot);
+		return false;
+	}
+	struct page *buf = array ? heap[array].page : NULL;
+	if (!buf || !buf->nr_vars)
+		return true;
+
+	struct v14_log_reader r = { .v = buf->values, .size = buf->nr_vars };
+	const char *why = NULL;
+	uint32_t h = V14_LOG_HASH_START;
+	if (buf->nr_vars < V14_LOG_HEADER + 2 || buf->values[0].i != V14_LOG_MAGIC)
+		why = "not a saved backlog";
+	else if (buf->values[1].i != V14_LOG_VERSION)
+		why = "unknown version";
+	else if (buf->values[2].i != buf->nr_vars || buf->nr_vars > V14_LOG_MAX_WORDS)
+		why = "wrong length";
+	for (int i = V14_LOG_HEADER; !why && i < buf->nr_vars; i++)
+		h = v14_log_hash(h, buf->values[i].i);
+	if (!why && (uint32_t)buf->values[3].i != h)
+		why = "wrong checksum";
+	if (why) {
+		WARNING("AnteaterADVLogList.Load: %s; the backlog is kept", why);
+		return false;
+	}
+
+	r.pos = V14_LOG_HEADER;
+	int on = v14_log_read(&r);
+	int nr_pages = v14_log_read_count(&r, LOG_BUFFER_SIZE);
+	if (on != 0 && on != 1)
+		r.error = true;
+	struct adv_log *pages = r.error || !nr_pages ? NULL : xcalloc(LOG_BUFFER_SIZE, sizeof(struct adv_log));
+	for (int p = 0; !r.error && p < nr_pages; p++) {
+		struct adv_log *log = &pages[p];
+		int n = v14_log_read_count(&r, V14_LOG_MAX_LINES);
+		if (!r.error && n < 1)
+			r.error = true;
+		log->lines = xcalloc(n ? n : 1, sizeof(struct string*));
+		for (; !r.error && (int)log->nr_lines < n; log->nr_lines++) {
+			log->lines[log->nr_lines] = v14_log_read_string(&r);
+			if (r.error)
+				break;
+		}
+		n = v14_log_read_count(&r, V14_LOG_MAX_VOICES);
+		if (n) {
+			log->voices = xcalloc(n, sizeof(int));
+			for (; !r.error && (int)log->nr_voices < n; log->nr_voices++)
+				log->voices[log->nr_voices] = v14_log_read(&r);
+		}
+		n = v14_log_read_count(&r, V14_LOG_MAX_VOICES);
+		if (n) {
+			log->voice_names = xcalloc(n, sizeof(struct string*));
+			log->voice_filters = xcalloc(n, sizeof(struct string*));
+			for (; !r.error && (int)log->nr_voice_names < n; log->nr_voice_names++) {
+				struct string *name = v14_log_read_string(&r);
+				struct string *filter = name ? v14_log_read_string(&r) : NULL;
+				if (r.error) {
+					if (name)
+						free_string(name);
+					break;
+				}
+				log->voice_names[log->nr_voice_names] = name;
+				log->voice_filters[log->nr_voice_names] = filter;
+			}
+		}
+	}
+	if (!r.error && r.pos != r.size)
+		r.error = true;
+	if (r.error) {
+		for (int i = 0; pages && i < nr_pages; i++)
+			free_log(&pages[i]);
+		free(pages);
+		WARNING("AnteaterADVLogList.Load: the saved backlog is damaged; the backlog is kept");
+		return false;
+	}
+
+	ADVLogList_Clear();
+	logs = pages;
+	log_first = 0;
+	log_last = nr_pages ? nr_pages - 1 : 0;
+	enabled = on;
+	if (adv_trace())
+		NOTICE("S2 backlog load pages=%d", nr_pages);
+	return true;
 }
 
 HLL_LIBRARY(AnteaterADVEngine,
@@ -740,5 +1025,12 @@ static void AnteaterADVEngine_PreLink(void)
 	fun = get_fun(libno, "ADVLogList_AddText");
 	if (fun && fun->nr_arguments == 2) {
 		static_library_replace(&lib_AnteaterADVEngine, "ADVLogList_AddText", AnteaterADVEngine_ADVLogList_AddText_with_window);
+	}
+
+	// v14: Save and Load take a wrap<array<int>>, passed as the array's slot
+	fun = get_fun(libno, "Save");
+	if (fun && fun->nr_arguments == 1 && fun->arguments[0].type.data == AIN_WRAP) {
+		static_library_replace(&lib_AnteaterADVEngine, "Save", AnteaterADVEngine_v14_Save);
+		static_library_replace(&lib_AnteaterADVEngine, "Load", AnteaterADVEngine_v14_Load);
 	}
 }

@@ -239,6 +239,7 @@ static void init_probe(const char *path) {
 #include "window_present_fixture.inc"
 #include "parts_load_failure_fixture.inc"
 #include "resume_write_fallback_fixture.inc"
+#include "backlog_save_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
     assert(argc==3);init_probe(argv[1]);
@@ -398,6 +399,7 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"struct-assign-share"))return test_struct_assign_share();
     if(!strcmp(argv[2],"parts-load-failure"))return test_parts_load_failure();
     if(!strcmp(argv[2],"resume-write-fallback"))return test_resume_write_fallback();
+    if(!strcmp(argv[2],"backlog-save"))return test_backlog_save();
     if(!strcmp(argv[2],"save-seed"))return test_save_seed();
     if(!strcmp(argv[2],"save-localgame"))return test_save_localgame();
     if(!strcmp(argv[2],"overload-shapes-str"))return test_overload_shapes_str();
