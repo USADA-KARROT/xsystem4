@@ -159,6 +159,12 @@ void PE_SetComponentType(int parts_no, int type, int state);
 int PE_GetComponentType(int parts_no, int state);
 void PE_SetButtonEnable(int parts_no, bool enable);
 bool PE_IsButtonEnable(int parts_no);
+void PE_SetButtonText(int parts_no, struct string *text);
+struct string *PE_GetButtonText(int parts_no);
+void PE_SetButtonFontProperty(int parts_no, int type, int size, int r, int g, int b,
+		float bold_weight, int edge_r, int edge_g, int edge_b, float edge_weight);
+void PE_GetButtonFontProperty(int parts_no, int *type, int *size, int *r, int *g, int *b,
+		float *bold_weight, int *edge_r, int *edge_g, int *edge_b, float *edge_weight);
 void PE_SetInputState(int parts_no, int state);
 int PE_GetInputState(int parts_no);
 bool PE_SetPartsRectangleDetectionSize(int parts_no, int w, int h, int state);

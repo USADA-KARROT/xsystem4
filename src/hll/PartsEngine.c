@@ -2211,6 +2211,10 @@ static void pe_v14_register_batch(int libno)
 	static_library_register(lib, "SaveBackScene", PE_v14_SaveBackScene);
 	static_library_register(lib, "SetButtonEnable", PE_SetButtonEnable);
 	static_library_register(lib, "IsButtonEnable", PE_IsButtonEnable);
+	static_library_register(lib, "SetButtonText", PE_SetButtonText);
+	static_library_register(lib, "GetButtonText", PE_GetButtonText);
+	static_library_register(lib, "SetButtonFontProperty", PE_SetButtonFontProperty);
+	static_library_register(lib, "GetButtonFontProperty", PE_GetButtonFontProperty);
 	// void SetLayoutBoxPadding(int Number, int Top, int Bottom, int Left,
 	// int Right) and int GetLayoutBoxPadding*(int Number): native cases 488
 	// to 492 (0x594ec0, 0x594f10..) on +0x50..+0x5c, top, bottom, left, right.

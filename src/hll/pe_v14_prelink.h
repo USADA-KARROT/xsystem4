@@ -32,14 +32,10 @@
 	static_library_register(&lib_PartsEngine, "GetButtonR", PE_stub_GetButtonR);
 	static_library_register(&lib_PartsEngine, "GetButtonG", PE_stub_GetButtonG);
 	static_library_register(&lib_PartsEngine, "GetButtonB", PE_stub_GetButtonB);
-	static_library_register(&lib_PartsEngine, "SetButtonFontProperty", PE_stub_SetButtonFontProperty);
-	static_library_register(&lib_PartsEngine, "GetButtonFontProperty", PE_stub_GetButtonFontProperty);
 	static_library_register(&lib_PartsEngine, "SetButtonCGName", PE_stub_SetButtonCGName);
 	static_library_register(&lib_PartsEngine, "GetButtonCGName", PE_stub_GetButtonCGName);
 	static_library_register(&lib_PartsEngine, "SetButtonFlatName", PE_stub_SetButtonFlatName);
 	static_library_register(&lib_PartsEngine, "GetButtonFlatName", PE_stub_GetButtonFlatName);
-	static_library_register(&lib_PartsEngine, "SetButtonText", PE_stub_SetButtonText);
-	static_library_register(&lib_PartsEngine, "GetButtonText", PE_stub_GetButtonText);
 	static_library_register(&lib_PartsEngine, "SetButtonTextOriginPosMode", PE_stub_SetButtonTextOriginPosMode);
 	static_library_register(&lib_PartsEngine, "GetButtonTextOriginPosMode", PE_stub_GetButtonTextOriginPosMode);
 	static_library_register(&lib_PartsEngine, "SetButtonCharSpace", PE_stub_SetButtonCharSpace);

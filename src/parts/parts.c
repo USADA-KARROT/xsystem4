@@ -3696,6 +3696,109 @@ bool PE_IsButtonEnable(int parts_no)
 	return parts && !parts->button_disabled;
 }
 
+/* Whether a button's text draws anything on its states: an empty one, or
+ * one of "\n" only, leaves them the bare CGs (parts_button_build_text_state). */
+static bool button_text_draws(const struct parts_button_text *bt)
+{
+	return bt && bt->text && bt->text[strspn(bt->text, "\n")];
+}
+
+static int button_color_byte(int v)
+{
+	return v < 0 ? 0 : v > 255 ? 255 : v;
+}
+
+/*
+ * SetButtonText / GetButtonText and SetButtonFontProperty /
+ * GetButtonFontProperty (v14): the button's own text and its font, the
+ * values the pactex loader sets (pactex_apply_button_text). A change
+ * rebuilds the three states from the button's CGs, ／無効 in all three
+ * while it is not enabled (parts_button_apply_cg). A call that changes
+ * nothing, or a font change while the text draws nothing, leaves the
+ * states as they are: the pictures would be the same. A missing parts is
+ * ignored; the getters then give the defaults of a button without a text
+ * ("", font type 0, size 16, black, no weight and no edge), as they do for
+ * a button whose pactex has no text. Engines before v14 keep these calls
+ * without effect: Set does nothing, GetButtonText gives "" and
+ * GetButtonFontProperty writes nothing.
+ *
+ * The button's text and font are not in a save: a button read back from
+ * one shows the states as saved, and its text and font are the defaults
+ * until they are set again.
+ */
+void PE_SetButtonText(int parts_no, struct string *text)
+{
+	if (ain->version < 14)
+		return;
+	struct parts *parts = parts_button_widget(parts_no);
+	if (!parts)
+		return;
+	const char *s = text ? text->text : "";
+	const struct parts_button_text *old = parts->button_text;
+	if (!strcmp(old && old->text ? old->text : "", s))
+		return;
+	const bool drew = button_text_draws(old);
+	parts_button_text_set(parts, s);
+	if (drew || button_text_draws(parts->button_text))
+		parts_button_apply_cg(parts);
+}
+
+struct string *PE_GetButtonText(int parts_no)
+{
+	if (ain->version < 14)
+		return string_ref(&EMPTY_STRING);
+	struct parts *parts = parts_button_widget(parts_no);
+	if (!parts || !parts->button_text || !parts->button_text->text)
+		return string_ref(&EMPTY_STRING);
+	return cstr_to_string(parts->button_text->text);
+}
+
+void PE_SetButtonFontProperty(int parts_no, int type, int size, int r, int g, int b,
+		float bold_weight, int edge_r, int edge_g, int edge_b, float edge_weight)
+{
+	if (ain->version < 14)
+		return;
+	struct parts *parts = parts_button_widget(parts_no);
+	if (!parts)
+		return;
+	const struct parts_widget_font font = {
+		.type = type, .size = size,
+		.r = button_color_byte(r), .g = button_color_byte(g), .b = button_color_byte(b),
+		.bold = bold_weight, .edge = edge_weight,
+		.edge_r = button_color_byte(edge_r), .edge_g = button_color_byte(edge_g),
+		.edge_b = button_color_byte(edge_b),
+	};
+	struct parts_button_text *bt = parts_get_button_text(parts);
+	const struct parts_widget_font *f = &bt->font;
+	if (f->type == font.type && f->size == font.size && f->r == font.r && f->g == font.g
+			&& f->b == font.b && f->bold == font.bold && f->edge == font.edge
+			&& f->edge_r == font.edge_r && f->edge_g == font.edge_g && f->edge_b == font.edge_b)
+		return;
+	bt->font = font;
+	if (button_text_draws(bt))
+		parts_button_apply_cg(parts);
+}
+
+void PE_GetButtonFontProperty(int parts_no, int *type, int *size, int *r, int *g, int *b,
+		float *bold_weight, int *edge_r, int *edge_g, int *edge_b, float *edge_weight)
+{
+	if (ain->version < 14)
+		return;
+	struct parts *parts = parts_button_widget(parts_no);
+	const struct parts_widget_font none = { .size = 16 };
+	const struct parts_widget_font *f = parts && parts->button_text ? &parts->button_text->font : &none;
+	if (type) *type = f->type;
+	if (size) *size = f->size;
+	if (r) *r = f->r;
+	if (g) *g = f->g;
+	if (b) *b = f->b;
+	if (bold_weight) *bold_weight = f->bold;
+	if (edge_r) *edge_r = f->edge_r;
+	if (edge_g) *edge_g = f->edge_g;
+	if (edge_b) *edge_b = f->edge_b;
+	if (edge_weight) *edge_weight = f->edge;
+}
+
 const char *parts_uc_data_get(struct parts *parts, const char *key)
 {
 	for (int i = 0; i + 1 < parts->nr_uc_data; i += 2) {
