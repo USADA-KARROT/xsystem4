@@ -158,6 +158,9 @@ enum vm_ask_type {
 // whether to quit the game. unshown is the answer when the box cannot be
 // shown. See vm.c for when nobody is asked.
 bool vm_ask(enum vm_ask_type type, const char *text, bool unshown);
+// Tells the player something (UTF-8) in a box with one button and goes on
+// when it is closed. See vm.c for when it is only logged.
+void vm_tell(const char *kind, const char *text, bool last_box, bool error);
 // An engine image that cannot be read back: tells the player which file
 // (path in the game's encoding) and ends the program. See vm.c.
 _Noreturn void vm_image_unreadable(const char *path);

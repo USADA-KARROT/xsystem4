@@ -2816,22 +2816,27 @@ static bool show_two_button_box(SDL_Window *window, const char *title, const cha
 struct ask_words {
 	const char *ok, *cancel, *yes, *no, *quit;
 	const char *unreadable;	// vm_image_unreadable; %s is the file
+	const char *last_box;	// vm_tell, under the text of its last box for a text
 };
 
 static const struct ask_words *ask_words_for(const char *lang, const char *country)
 {
 	static const struct ask_words en = { "OK", "Cancel", "Yes", "No",
 		"The game is about to close.\n\nProgress that has not been saved will not be kept. Close it?",
-		"The resume data \"%s\" could not be read.\n\nThe game will now close." };
+		"The resume data \"%s\" could not be read.\n\nThe game will now close.",
+		"The same message will only be written to the log from now on." };
 	static const struct ask_words ja = { "OK", "キャンセル", "はい", "いいえ",
 		"ゲームを閉じようとしています。\n\nセーブしていない進行状況は保持されません。閉じますか？",
-		"再開用のデータ「%s」を読み込めませんでした。\n\nゲームを終了します。" };
+		"再開用のデータ「%s」を読み込めませんでした。\n\nゲームを終了します。",
+		"同じメッセージは、これ以降はログにのみ記録されます。" };
 	static const struct ask_words zh_hant = { "確定", "取消", "是", "否",
 		"即將關閉遊戲。\n\n還沒有存檔的進度不會保留，是否關閉？",
-		"無法讀取續玩資料「%s」。\n\n遊戲即將關閉。" };
+		"無法讀取續玩資料「%s」。\n\n遊戲即將關閉。",
+		"同樣的訊息之後只寫進紀錄。" };
 	static const struct ask_words zh_hans = { "确定", "取消", "是", "否",
 		"即将关闭游戏。\n\n还没有存档的进度不会保留，是否关闭？",
-		"无法读取续玩数据「%s」。\n\n游戏即将关闭。" };
+		"无法读取续玩数据「%s」。\n\n游戏即将关闭。",
+		"同样的消息之后只写入日志。" };
 	if (!strncmp(lang, "ja", 2))
 		return &ja;
 	if (strncmp(lang, "zh", 2))
@@ -2936,6 +2941,76 @@ bool vm_ask(enum vm_ask_type type, const char *text, bool unshown)
 		input_state_box(line, ok ? "ok" : "cancel");
 	free(line);
 	return ok;
+}
+
+/*
+ * Tells the player something in a box with one button (OK, for Return and
+ * Escape alike) and waits until it is closed; the program then goes on.
+ * text is UTF-8. last_box adds a line under it saying that the same message
+ * will only be logged from now on. error picks the error icon instead of
+ * the information one. The caption is the game's name, as with vm_ask().
+ *
+ * The box is shown when vm_ask() would ask; when it would answer by itself
+ * (XSYS4_AUTO_MSGBOX, no window) only a line goes to the log. With
+ * XSYS4_INPUT_TRACE a line is written when a box opens and when it closes:
+ * "S2 box ms= kind= event=shown|closed|failed" (kind as given; not the text).
+ */
+void vm_tell(const char *kind, const char *text, bool last_box, bool error)
+{
+	const struct ask_words *words = ask_words();
+	char *line = xstrdup(text);
+	for (char *p = line; *p; p++) {
+		if (*p == '\n')
+			*p = ' ';
+	}
+
+	const char *automatic = getenv("XSYS4_AUTO_MSGBOX");
+	if (automatic && strcmp(automatic, "ok") && strcmp(automatic, "cancel"))
+		automatic = NULL;
+	SDL_Window *window = gfx_dialog_window();
+	if (automatic || (!window && !vm_ask_test.show)) {
+		NOTICE("Message box not shown (%s): %s", automatic ? "XSYS4_AUTO_MSGBOX" : "no window", line);
+		if (unlikely(input_state_on))
+			input_state_box(line, "ok, not shown");
+		free(line);
+		return;
+	}
+
+	char *message = NULL;
+	if (last_box) {
+		size_t n = strlen(text) + strlen(words->last_box) + 3;
+		message = xmalloc(n);
+		snprintf(message, n, "%s\n\n%s", text, words->last_box);
+	}
+	const SDL_MessageBoxButtonData button = {
+		SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 1, words->ok
+	};
+	const char *game = config.game_name ? config.game_name : "";
+	char *title = game_to_utf8(game, strlen(game));
+	const SDL_MessageBoxData mbox = {
+		error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
+		window, title, message ? message : text, 1, &button, NULL
+	};
+	int pressed = 0;
+	if (unlikely(input_state_on))
+		input_state_box(line, NULL);
+	if (unlikely(input_trace()))
+		NOTICE("S2 box ms=%u kind=%s event=shown", SDL_GetTicks(), kind);
+	bool shown = vm_ask_test.show ? !vm_ask_test.show(&mbox, &pressed) : !SDL_ShowMessageBox(&mbox, &pressed);
+	free(title);
+	free(message);
+	if (unlikely(input_trace()))
+		NOTICE("S2 box ms=%u kind=%s event=%s", SDL_GetTicks(), kind, shown ? "closed" : "failed");
+	if (shown) {
+		// The box had the keyboard and the mouse while it was open.
+		input_modal_closed();
+		NOTICE("Message box shown: %s", line);
+	} else {
+		WARNING("Message box could not be shown (%s): %s", SDL_GetError(), line);
+	}
+	if (unlikely(input_state_on))
+		input_state_box(line, shown ? "ok" : "ok, not shown");
+	free(line);
 }
 
 /*

@@ -678,12 +678,77 @@ static struct string *system_OutputLine(struct string *text)
 	return string_ref(text);
 }
 
+/*
+ * system.MsgBox and system.Error: the script tells the player something
+ * (a save that failed, data that could not be restored) and goes on in
+ * every place that calls them. Each one is logged, and the player is shown
+ * the text in a box with one button (vm_tell) so that it is seen; the
+ * script goes on when the box is closed. Whether the original shows its
+ * box for system.Error depends on two of its flags whose usual values were
+ * not read; the port chooses to show it.
+ *
+ * So that a script that fails over and over does not stop the game with a
+ * box each time, a text is shown at most max_boxes times in a run (Error
+ * once, MsgBox three times, the third with a line saying that the same
+ * message will only be logged), and at most SCRIPT_NOTICE_TEXTS different
+ * texts are counted for each; later texts are only logged. Only the first
+ * SCRIPT_NOTICE_LOG of each are logged, with one line when that is reached.
+ */
+#define SCRIPT_NOTICE_TEXTS 1000
+#define SCRIPT_NOTICE_LOG 100000
+
+struct script_notice {
+	const char *name;	// for the log
+	const char *kind;	// for the S2 box line
+	int max_boxes;
+	bool error;
+	int logged;
+	int nr_texts;
+	struct { char *text; int size; int boxes; } texts[SCRIPT_NOTICE_TEXTS];
+};
+
+static struct script_notice script_msgbox = { "MsgBox", "msgbox", 3, false };
+static struct script_notice script_error = { "Error", "error", 1, true };
+
+static void script_notice(struct script_notice *n, struct string *text)
+{
+	n->logged++;
+	if (n->logged <= SCRIPT_NOTICE_LOG)
+		WARNING("system.%s: %s", n->name, display_game0(text->text));
+	else if (n->logged == SCRIPT_NOTICE_LOG + 1)
+		WARNING("system.%s: %d logged; the further ones are not", n->name, SCRIPT_NOTICE_LOG);
+
+	int i;
+	for (i = 0; i < n->nr_texts; i++) {
+		if (n->texts[i].size == text->size && !memcmp(n->texts[i].text, text->text, text->size))
+			break;
+	}
+	if (i == n->nr_texts) {
+		if (n->nr_texts == SCRIPT_NOTICE_TEXTS) {
+			if (n->logged <= SCRIPT_NOTICE_LOG)
+				WARNING("system.%s: %d different texts shown; this one is only logged",
+						n->name, SCRIPT_NOTICE_TEXTS);
+			return;
+		}
+		n->texts[i].text = xmalloc(text->size + 1);
+		memcpy(n->texts[i].text, text->text, text->size);
+		n->texts[i].text[text->size] = '\0';
+		n->texts[i].size = text->size;
+		n->texts[i].boxes = 0;
+		n->nr_texts++;
+	}
+	if (n->texts[i].boxes >= n->max_boxes)
+		return;
+	n->texts[i].boxes++;
+	char *utf = game_to_utf8(text->text, text->size);
+	vm_tell(n->kind, utf, n->max_boxes > 1 && n->texts[i].boxes == n->max_boxes, n->error);
+	free(utf);
+}
+
 // [24] MsgBox(text) -> string
 static struct string *system_MsgBox(struct string *text)
 {
-	static int mb_warn = 0;
-	if (mb_warn++ < 2)
-		WARNING("system.MsgBox: %s", display_game0(text->text));
+	script_notice(&script_msgbox, text);
 	return string_ref(text);
 }
 
@@ -702,14 +767,7 @@ static int system_MsgBoxOkCancel(struct string *text)
 // [26] Error(text) -> string
 static struct string *system_Error(struct string *text)
 {
-	static int error_count = 0;
-	error_count++;
-	if (error_count <= 10)
-		WARNING("system.Error: %s", display_game0(text->text));
-	else if (error_count == 11)
-		WARNING("system.Error: (suppressing further errors, count=%d)", error_count);
-	else if (error_count == 1000 || error_count == 10000)
-		WARNING("system.Error: count=%d (continuing)", error_count);
+	script_notice(&script_error, text);
 	return string_ref(text);
 }
 

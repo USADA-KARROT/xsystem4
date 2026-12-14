@@ -349,6 +349,9 @@ bool input_stage2_trace(void)
  *                      its candidates)
  *  S2 scene ms= ...    the script jumped to another scenario (src/vm.c)
  *  S2 file ms= op= name= ok=  a save file or an engine image (input_trace_file)
+ *  S2 box ms= kind= event=  a box that tells the player something opened
+ *                      (shown) and closed (closed, or failed when it could
+ *                      not be shown); kind: msgbox or error (src/vm.c vm_tell)
  *  S2 activity ms= name= file= ok=  the script read a screen's activity
  *                      (src/hll/pe_v14_activity.c; name and file as the
  *                      script gave them; ok: what the call returned)

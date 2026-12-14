@@ -28,6 +28,7 @@ static unsigned long probe_step_budget=1000000; // a mode that runs the whole al
 static int captured_slot=-1, observer_slot=-1;
 static int clock_ms;
 static int probe_clock(void) { return clock_ms; }
+static void *probe_real_system_error; // the engine's own, for script-notice
 static struct string *probe_system_error(struct string *message) {
     (void)message;
     fprintf(stderr,"PROBE unexpected system.Error in fno=%d\n",call_stack_ptr?call_stack[call_stack_ptr-1].fno:-1);
@@ -87,6 +88,8 @@ static void init_probe(const char *path) {
     instr_ptr=VM_RETURN;
     extern struct static_library lib_system;
     static_library_replace(&lib_system,"GetTime",probe_clock);
+    for(int i=0;!probe_real_system_error&&lib_system.functions[i].name;i++)
+        if(!strcmp(lib_system.functions[i].name,"Error"))probe_real_system_error=lib_system.functions[i].fun;
     static_library_replace(&lib_system,"Error",probe_system_error);
     extern struct static_library lib_IbisInputEngine;
     static_library_replace(&lib_IbisInputEngine,"Key_IsDown",probe_key_is_down);
@@ -240,6 +243,7 @@ static void init_probe(const char *path) {
 #include "parts_load_failure_fixture.inc"
 #include "resume_write_fallback_fixture.inc"
 #include "backlog_save_fixture.inc"
+#include "script_notice_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
     assert(argc==3);init_probe(argv[1]);
@@ -400,6 +404,7 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"parts-load-failure"))return test_parts_load_failure();
     if(!strcmp(argv[2],"resume-write-fallback"))return test_resume_write_fallback();
     if(!strcmp(argv[2],"backlog-save"))return test_backlog_save();
+    if(!strcmp(argv[2],"script-notice"))return test_script_notice();
     if(!strcmp(argv[2],"save-seed"))return test_save_seed();
     if(!strcmp(argv[2],"save-localgame"))return test_save_localgame();
     if(!strcmp(argv[2],"overload-shapes-str"))return test_overload_shapes_str();
