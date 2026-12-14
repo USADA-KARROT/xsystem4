@@ -327,6 +327,71 @@ bool input_stage2_trace(void)
 	return on;
 }
 
+/*
+ * XSYS4_INPUT_TRACE: what the player did, for a log that is kept while
+ * playing. One line per event, in the time of the other lines (SDL_GetTicks):
+ *
+ *  S2 button ms= key= down= pos=x,y (real|auto)  a mouse button (key: its
+ *                      key code, VK_LBUTTON 1, VK_RBUTTON 2, VK_MBUTTON 4) at
+ *                      the game's coordinates (real: the mouse's event; auto:
+ *                      the scheduled input's)
+ *  S2 key ms= key= down= scancode= repeats= (real|auto)  a key (key: its key
+ *                      code, 0 if the game has none; scancode: SDL's, -1 for
+ *                      the scheduled input); the system's repeats while it is
+ *                      held are not lines, their number is given at the
+ *                      release
+ *  S2 wheel ms= y= (real|auto)  a wheel event (as XSYS4_STAGE2_TRACE has it)
+ *  S2 window ms= event=  focus-gained, focus-lost, minimized, restored,
+ *                      maximized, fullscreen/windowed (the window's flag
+ *                      changed), close-request, close-kept (answered no)
+ *  S2 parts press, S2 click, S2 wheel-dispatch, S2 input-scope  as with
+ *                      XSYS4_STAGE2_TRACE (src/parts/input.c; a press without
+ *                      its candidates)
+ *  S2 scene ms= ...    the script jumped to another scenario (src/vm.c)
+ *  S2 file ms= op= name= ok=  a save file or an engine image (input_trace_file)
+ *  S2 activity ms= name= file= ok=  the script read a screen's activity
+ *                      (src/hll/pe_v14_activity.c; name and file as the
+ *                      script gave them; ok: what the call returned)
+ *
+ * The motion of the mouse is not written. With XSYS4_STAGE2_TRACE too, its
+ * lines are printed once, without its limits on their number.
+ */
+bool input_trace(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		const char *v = getenv("XSYS4_INPUT_TRACE");
+		on = v && *v && strcmp(v, "0");
+	}
+	return on;
+}
+
+void input_trace_file(const char *op, const char *path, bool ok)
+{
+	if (!input_trace())
+		return;
+	const char *name = path ? strrchr(path, '/') : NULL;
+	NOTICE("S2 file ms=%u op=%s name=%s ok=%d", SDL_GetTicks(), op,
+			name ? name + 1 : path ? path : "?", ok);
+}
+
+static void input_trace_button(int key, bool down, int x, int y, bool automatic)
+{
+	NOTICE("S2 button ms=%u key=%d down=%d pos=%d,%d (%s)", SDL_GetTicks(), key, down,
+			x, y, automatic ? "auto" : "real");
+}
+
+static void input_trace_key(int key, bool down, int scancode, unsigned repeats, bool automatic)
+{
+	NOTICE("S2 key ms=%u key=%d down=%d scancode=%d repeats=%u (%s)", SDL_GetTicks(), key, down,
+			scancode, repeats, automatic ? "auto" : "real");
+}
+
+static void input_trace_window(const char *event)
+{
+	NOTICE("S2 window ms=%u event=%s", SDL_GetTicks(), event);
+}
+
 static void sdl_mouse_pos(int *x, int *y)
 {
 	int wx, wy;
@@ -497,6 +562,8 @@ static bool auto_input_guards(uint32_t timestamp)
 static void auto_input_button(enum sact_keycode b, bool down)
 {
 	key_state[b] = down;
+	if (input_trace())
+		input_trace_button(b, down, pointer.x, pointer.y, true);
 	if (down) {
 		auto_input.held |= auto_button_bit(b);
 	} else {
@@ -805,6 +872,8 @@ static void auto_input_sequence(uint32_t now)
 		if (s->kind == AUTO_KEY) {
 			if (elapsed >= s->ms) {
 				key_state[s->key] = false;
+				if (input_trace())
+					input_trace_key(s->key, false, -1, 0, true);
 				auto_input.busy = false;
 				WARNING("Auto-input #%d released key %d at %ums", auto_input.base + auto_input.next - 1, s->key, now);
 			}
@@ -887,6 +956,8 @@ static void auto_input_sequence(uint32_t now)
 	case AUTO_KEY:
 		// The key alone: the pointer stays where it is.
 		key_state[s->key] = true;
+		if (input_trace())
+			input_trace_key(s->key, true, -1, 0, true);
 		auto_input.busy = true;
 		auto_input.started = now;
 		break;
@@ -2363,6 +2434,22 @@ static void handle_window_event(SDL_Event *e)
 {
 	extern bool scene_is_dirty;
 	bool was_active = input_is_active();
+	if (input_trace()) {
+		static int fullscreen;	// from windowed: a game started in full screen has a line
+		switch (e->window.event) {
+		case SDL_WINDOWEVENT_FOCUS_GAINED: input_trace_window("focus-gained"); break;
+		case SDL_WINDOWEVENT_FOCUS_LOST:   input_trace_window("focus-lost"); break;
+		case SDL_WINDOWEVENT_MINIMIZED:    input_trace_window("minimized"); break;
+		case SDL_WINDOWEVENT_RESTORED:     input_trace_window("restored"); break;
+		case SDL_WINDOWEVENT_MAXIMIZED:    input_trace_window("maximized"); break;
+		}
+		// The window's flag, however it changed (F11, the settings,
+		// the system's button).
+		int now = sdl.window && (SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN) ? 1 : 0;
+		if (now != fullscreen)
+			input_trace_window(now ? "fullscreen" : "windowed");
+		fullscreen = now;
+	}
 	switch (e->window.event) {
 	case SDL_WINDOWEVENT_EXPOSED:
 		// Don't call gfx_swap() directly — it blocks on macOS
@@ -2495,11 +2582,15 @@ static bool watch_quit_signals(void) { return true; }
  */
 static void close_requested(void)
 {
+	if (input_trace())
+		input_trace_window(quit_signal ? "close-request signal=1" : "close-request");
 	if (close_confirm && !quit_signal) {
 		msgskip_flush();
 		// A box that cannot be shown must not keep the window from
 		// closing (the original would not close then).
 		if (!vm_ask(VM_ASK_YES_NO, NULL, true) && !quit_signal) {
+			if (input_trace())
+				input_trace_window("close-kept");
 			// One answer is for every request made so far: the
 			// SDL_QUITs still queued do not ask again.
 			SDL_FlushEvent(SDL_QUIT);
@@ -2527,6 +2618,42 @@ void handle_window_events(void)
 		handle_window_event(&events[i]);
 	}
 	gfx_flush_window_events();
+}
+
+// XSYS4_INPUT_TRACE: the keys and the mouse buttons of handle_events' SDL
+// events (the wheel's line is printed where the wheel is taken).
+static void input_trace_event(const SDL_Event *e)
+{
+	static unsigned key_repeats[SDL_NUM_SCANCODES];
+	switch (e->type) {
+	case SDL_KEYDOWN:
+	case SDL_KEYUP: {
+		int scancode = e->key.keysym.scancode;
+		bool in_table = scancode >= 0 && scancode < (int)(sizeof(sdl_keytable) / sizeof(*sdl_keytable));
+		unsigned *repeats = scancode >= 0 && scancode < SDL_NUM_SCANCODES ? &key_repeats[scancode] : NULL;
+		if (e->type == SDL_KEYDOWN && e->key.repeat) {
+			if (repeats)
+				(*repeats)++;
+			break;
+		}
+		input_trace_key(in_table ? sdl_keytable[scancode] : 0, e->type == SDL_KEYDOWN, scancode,
+				e->type == SDL_KEYUP && repeats ? *repeats : 0, false);
+		if (repeats)
+			*repeats = 0;
+		break;
+	}
+	case SDL_MOUSEBUTTONDOWN:
+	case SDL_MOUSEBUTTONUP: {
+		int x = e->button.x, y = e->button.y;
+		if (sdl.viewport.w > 0 && sdl.viewport.h > 0) {
+			x = (x - sdl.viewport.x) * sdl.w / sdl.viewport.w;
+			y = (y - sdl.viewport.y) * sdl.h / sdl.viewport.h;
+		}
+		input_trace_button(sdl_to_sact_button(e->button.button), e->type == SDL_MOUSEBUTTONDOWN,
+				x, y, false);
+		break;
+	}
+	}
 }
 
 void handle_events(void)
@@ -2582,6 +2709,8 @@ void handle_events(void)
 	uint64_t perf_start = perf_trace_on() ? perf_trace_now() : 0;
 	while (SDL_PollEvent(&e)) {
 		perf_trace_event(&e);
+		if (input_trace())
+			input_trace_event(&e);
 		switch (e.type) {
 		case SDL_QUIT:
 			close_requested();
@@ -2644,11 +2773,12 @@ void handle_events(void)
 			if (e.wheel.which != AUTO_INPUT_MOUSEID)
 				pointer_real_event(e.wheel.timestamp, false);
 			wheel_event(&e.wheel);
-			// Trace (XSYS4_STAGE2_TRACE): every wheel event the engine
-			// takes, the schedule's (auto) or the mouse's (real).
+			// Trace (XSYS4_STAGE2_TRACE, XSYS4_INPUT_TRACE): every wheel
+			// event the engine takes, the schedule's (auto) or the
+			// mouse's (real).
 			{
 				static unsigned traced;
-				if (input_stage2_trace() && traced++ < 2000)
+				if ((input_stage2_trace() && traced++ < 2000) || input_trace())
 					NOTICE("S2 wheel ms=%u y=%d (%s)", SDL_GetTicks(), e.wheel.y,
 							e.wheel.which == AUTO_INPUT_MOUSEID ? "auto" : "real");
 			}

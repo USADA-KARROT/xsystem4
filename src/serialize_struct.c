@@ -49,6 +49,7 @@
 #include "system4/savefile.h"
 #include "system4/string.h"
 
+#include "input.h"
 #include "perf_trace.h"
 #include "serialize_struct.h"
 #include "vm.h"
@@ -402,13 +403,15 @@ static bool ss_write_container(const char *path, const char *label, const uint8_
 	return ok;
 }
 
-/* The time it takes goes to the opt-in diagnostics (perf_trace.h). */
+/* The time it takes goes to the opt-in diagnostics (perf_trace.h), the
+ * write to XSYS4_INPUT_TRACE's (input.h). */
 static bool ss_write_container_timed(const char *path, const char *label, const uint8_t *raw, size_t len)
 {
 	uint64_t start = perf_trace_on() ? perf_trace_now() : 0;
 	bool ok = ss_write_container(path, label, raw, len);
 	if (start)
 		perf_trace_file_write(path, perf_trace_now() - start);
+	input_trace_file("save-write", path, ok);
 	return ok;
 }
 
@@ -1033,7 +1036,9 @@ static bool ss_validate(struct ss_file *f, int nroots, const char **why)
 static bool ss_load_file(const char *path, const char *label, struct ss_file *f, const char **why)
 {
 	memset(f, 0, sizeof *f);
-	if (!ss_read_container(path, label, &f->raw, &f->len)) {
+	bool ok = ss_read_container(path, label, &f->raw, &f->len);
+	input_trace_file("save-read", path, ok);
+	if (!ok) {
 		*why = "read";
 		return false;
 	}

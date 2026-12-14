@@ -31,6 +31,7 @@
 #include "system4/savefile.h"
 #include "system4/string.h"
 
+#include "input.h"
 #include "savedata.h"
 #include "vm.h"
 #include "vm/heap.h"
@@ -717,13 +718,17 @@ static int save_json_image(const char *key, const char *path)
 int vm_save_image(const char *key, const char *path)
 {
 	vm_resume_trace("save", path);
+	int ok = 0;
 	switch (config.save_format) {
 	case SAVE_FORMAT_RSM:
-		return save_rsave_image(key, path);
+		ok = save_rsave_image(key, path);
+		break;
 	case SAVE_FORMAT_JSON:
-		return save_json_image(key, path);
+		ok = save_json_image(key, path);
+		break;
 	}
-	return 0;
+	input_trace_file("image-write", path, ok);
+	return ok;
 }
 
 /*
@@ -1867,6 +1872,7 @@ bool vm_load_image(const char *key, const char *path)
 {
 	char *own_key = xstrdup(key), *own_path = xstrdup(path);
 	bool loaded = load_image(own_key, own_path);
+	input_trace_file("image-read", own_path, loaded);
 	free(own_key);
 	free(own_path);
 	return loaded;

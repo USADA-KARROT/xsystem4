@@ -32,6 +32,8 @@
 #include <string.h>
 #include <stdio.h>
 
+#include <SDL.h>
+
 #include "system4/ain.h"
 #include "system4/archive.h"
 #include "system4/cg.h"
@@ -45,6 +47,7 @@
 #include "parts.h"
 #include "../parts/parts_internal.h"
 #include "hll.h"
+#include "input.h"
 #include "iarray.h"
 #include "xsystem4.h"
 
@@ -3520,7 +3523,7 @@ static bool PartsEngine_ReleaseActivity(struct string *name, int erase_list)
 	return true;
 }
 
-static bool PartsEngine_ReadActivityFile(struct string *name, struct string *filename, bool edit)
+static bool read_activity_file(struct string *name, struct string *filename)
 {
 	PartsEngine_CreateActivity(name);
 	int aidx = find_activity(name);
@@ -3592,6 +3595,17 @@ static bool PartsEngine_ReadActivityFile(struct string *name, struct string *fil
 		ap->number = root_no;
 	}
 	return true;
+}
+
+static bool PartsEngine_ReadActivityFile(struct string *name, struct string *filename, bool edit)
+{
+	bool ok = read_activity_file(name, filename);
+	// XSYS4_INPUT_TRACE: the screen the player is on (the names are the
+	// game's own, from its scripts and archives).
+	if (input_trace())
+		NOTICE("S2 activity ms=%u name=%s file=%s ok=%d", SDL_GetTicks(),
+				display_game0(name->text), display_game1(filename->text), ok);
+	return ok;
 }
 
 static bool PartsEngine_WriteActivityFile(struct string *name, struct string *filename)

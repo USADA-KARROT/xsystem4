@@ -1353,11 +1353,131 @@ static void au_trace(void)
 	printf("  AU13 the trace switch\n");
 }
 
+/* AU14: XSYS4_INPUT_TRACE, a line for each of the player's inputs: a press
+ * and a release of the left button at (100,50) of a viewport twice the
+ * game's size, a motion (no line), a key held with three repeats of the
+ * system (one line down, one up with repeats=3), a wheel notch and the
+ * window losing the focus. With XSYS4_STAGE2_TRACE too, the wheel's line is
+ * not printed twice. */
+struct au_itrace { int button, key, wheel, window, mouse, other; char down[160], up[160], key_up[160]; };
+static int au_itrace_lines(const char *input, const char *stage2, struct au_itrace *t)
+{
+	if (input)
+		setenv("XSYS4_INPUT_TRACE", input, 1);
+	else
+		unsetenv("XSYS4_INPUT_TRACE");
+	if (stage2)
+		setenv("XSYS4_STAGE2_TRACE", stage2, 1);
+	else
+		unsetenv("XSYS4_STAGE2_TRACE");
+	if (!au_sdl())
+		return -1;
+	sdl.viewport = (SDL_Rect){ 0, 0, 2560, 1440 };
+	FILE *f = tmpfile();
+	if (!f)
+		return -1;
+	fflush(stdout);
+	fflush(stderr);
+	int o1 = dup(1), o2 = dup(2);
+	dup2(fileno(f), 1);
+	dup2(fileno(f), 2);
+	SDL_Event e = { .type = SDL_MOUSEBUTTONDOWN };
+	e.button.button = SDL_BUTTON_LEFT;
+	e.button.state = SDL_PRESSED;
+	e.button.x = 200;
+	e.button.y = 100;
+	SDL_PushEvent(&e);
+	au_push_motion(400, 300);
+	e.type = SDL_MOUSEBUTTONUP;
+	e.button.state = SDL_RELEASED;
+	e.button.x = 400;
+	e.button.y = 300;
+	SDL_PushEvent(&e);
+	au_pump();
+	SDL_Event k = { .type = SDL_KEYDOWN };
+	k.key.keysym.scancode = SDL_SCANCODE_A;
+	k.key.state = SDL_PRESSED;
+	SDL_PushEvent(&k);
+	k.key.repeat = 1;
+	for (int i = 0; i < 3; i++)
+		SDL_PushEvent(&k);
+	k.type = SDL_KEYUP;
+	k.key.state = SDL_RELEASED;
+	k.key.repeat = 0;
+	SDL_PushEvent(&k);
+	au_push_wheel(0, 1);
+	SDL_Event w = { .type = SDL_WINDOWEVENT };
+	w.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+	SDL_PushEvent(&w);
+	au_pump();
+	fflush(stdout);
+	fflush(stderr);
+	dup2(o1, 1);
+	dup2(o2, 2);
+	close(o1);
+	close(o2);
+	rewind(f);
+	char line[512];
+	memset(t, 0, sizeof *t);
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\n")] = 0;
+		if (!strncmp(line, "S2 button ", 10)) {
+			t->button++;
+			snprintf(strstr(line, "down=1") ? t->down : t->up, sizeof t->down, "%s", strstr(line, " key="));
+		} else if (!strncmp(line, "S2 key ", 7)) {
+			t->key++;
+			if (strstr(line, "down=0"))
+				snprintf(t->key_up, sizeof t->key_up, "%s", strstr(line, " key="));
+		} else if (!strncmp(line, "S2 wheel ", 9)) {
+			t->wheel++;
+		} else if (!strncmp(line, "S2 window ", 10)) {
+			t->window += strstr(line, " event=focus-lost") != NULL ? 1 : 100;
+		} else if (strstr(line, "S2 mouse ")) {
+			t->mouse++;
+		} else if (strstr(line, "S2 ")) {
+			t->other++;
+		}
+	}
+	fclose(f);
+	return 0;
+}
+static void au_itrace_check(const char *input, const char *stage2, bool on)
+{
+	struct au_itrace t;
+	AU_CHECK(au_itrace_lines(input, stage2, &t) == 0, "the trace could not be read");
+	bool s2 = stage2 != NULL;
+	AU_CHECK(t.button == (on ? 2 : 0) && t.key == (on ? 2 : 0) && t.window == (on ? 1 : 0)
+		 && t.wheel == (on || s2 ? 1 : 0) && t.mouse == (s2 ? 2 : 0) && t.other == 0,
+		 "XSYS4_INPUT_TRACE %s, XSYS4_STAGE2_TRACE %s: %d S2 button, %d S2 key, %d S2 wheel, %d S2 window, %d S2 mouse, %d other S2 line(s)",
+		 input ? input : "unset", stage2 ? stage2 : "unset", t.button, t.key, t.wheel, t.window, t.mouse, t.other);
+	if (!on)
+		return;
+	AU_CHECK(!strcmp(t.down, " key=1 down=1 pos=100,50 (real)"), "the press: \"%s\"", t.down);
+	AU_CHECK(!strcmp(t.up, " key=1 down=0 pos=200,150 (real)"), "the release: \"%s\"", t.up);
+	char want[64];
+	snprintf(want, sizeof want, " key=%d down=0 scancode=%d repeats=3 (real)", VK_A, SDL_SCANCODE_A);
+	AU_CHECK(!strcmp(t.key_up, want), "the key's release: \"%s\", want \"%s\"", t.key_up, want);
+}
+static void au_itrace_on(void) { au_itrace_check("1", NULL, true); }
+static void au_itrace_zero(void) { au_itrace_check("0", NULL, false); }
+static void au_itrace_unset(void) { au_itrace_check(NULL, NULL, false); }
+static void au_itrace_stage2(void) { au_itrace_check(NULL, "1", false); }
+static void au_itrace_both(void) { au_itrace_check("1", "1", true); }
+static void au_itrace(void)
+{
+	au_sub("XSYS4_INPUT_TRACE=1", au_itrace_on);
+	au_sub("XSYS4_INPUT_TRACE=0", au_itrace_zero);
+	au_sub("XSYS4_INPUT_TRACE unset", au_itrace_unset);
+	au_sub("XSYS4_STAGE2_TRACE alone", au_itrace_stage2);
+	au_sub("both", au_itrace_both);
+	printf("  AU14 the input trace\n");
+}
+
 static int test_auto_input(void)
 {
 	void (*cases[])(void) = { au_first_form, au_new_steps, au_real_events, au_schedule_pointer, au_production, au_engine, au_periodic,
-				  au_focus, au_no_desktop_warp, au_release_read, au_wheel_notches, au_limits, au_trace };
-	const char *names[] = { "AU1", "AU2", "AU3", "AU4", "AU5", "AU6", "AU7", "AU8", "AU9", "AU10", "AU11", "AU12", "AU13" };
+				  au_focus, au_no_desktop_warp, au_release_read, au_wheel_notches, au_limits, au_trace, au_itrace };
+	const char *names[] = { "AU1", "AU2", "AU3", "AU4", "AU5", "AU6", "AU7", "AU8", "AU9", "AU10", "AU11", "AU12", "AU13", "AU14" };
 	int failed = 0;
 	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		fflush(stdout);

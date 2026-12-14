@@ -1099,11 +1099,14 @@ static void v14_press(Point cur_pos, struct parts *target, int key)
 		drag_initial_pos = target->local.pos;
 		drag_start_cursor = cur_pos;
 	}
-	if (getenv("XSYS4_STAGE2_TRACE")) {
-		unsigned candidates = 0;
-		struct parts *parts;
+	// XSYS4_INPUT_TRACE has the press without its candidates.
+	bool stage2_trace = getenv("XSYS4_STAGE2_TRACE");
+	if (stage2_trace || input_trace())
 		NOTICE("S2 parts press ms=%u key=%d pos=%d,%d target=%d", SDL_GetTicks(),
 				key, cur_pos.x, cur_pos.y, no);
+	if (stage2_trace) {
+		unsigned candidates = 0;
+		struct parts *parts;
 		PARTS_LIST_FOREACH_REVERSE(parts) {
 			if (!parts->clickable || !parts->global.show || !parts->global.alpha || candidates++ >= 32)
 				continue;
@@ -1149,7 +1152,7 @@ static void v14_release(int pressed_no, Point cur_pos, bool have_pos)
 	struct parts *target = pressed_no ? parts_try_get(pressed_no) : NULL;
 	bool on_target = target && have_pos && v14_click_ready(target);
 	v14_left_release_traced = true;
-	if (getenv("XSYS4_STAGE2_TRACE"))
+	if (getenv("XSYS4_STAGE2_TRACE") || input_trace())
 		NOTICE("S2 click ms=%u key=%d pos=%d,%d target=%d%s%s%s", SDL_GetTicks(), VK_LBUTTON,
 				cur_pos.x, cur_pos.y, target ? target->no : 0,
 				target && !on_target ? " (left)" : "",
@@ -1346,7 +1349,7 @@ static void v14_dispatch_wheel(Point pos, const int *counts)
 	if (target)
 		v14_send(target, PARTS_V14_MSG_MOUSE_WHEEL, 2, counts);
 	static unsigned traced;
-	if (input_stage2_trace() && traced++ < 2000)
+	if ((input_stage2_trace() && traced++ < 2000) || input_trace())
 		NOTICE("S2 wheel-dispatch ms=%u pos=%d,%d forward=%d back=%d target=%d fallback=%d",
 				SDL_GetTicks(), pos.x, pos.y, counts[0], counts[1],
 				target ? target->no : 0, fallback);
@@ -1452,8 +1455,8 @@ static void v14_update_input(int passed_time)
 	// Keep the initial hover trace as the run's opening anchor.
 	static int traced_scope = -1;
 	static unsigned traced_scopes;
-	if (parts_multi_controller && v14_scope != traced_scope && input_stage2_trace()
-			&& traced_scopes < 2000) {
+	if (parts_multi_controller && v14_scope != traced_scope
+			&& ((input_stage2_trace() && traced_scopes < 2000) || input_trace())) {
 		traced_scopes++;
 		traced_scope = v14_scope;
 		NOTICE("S2 input-scope ms=%u controller=%d began=%d", SDL_GetTicks(), v14_scope,
@@ -1621,7 +1624,7 @@ static void v14_update_input(int passed_time)
 		// the scope, e.g. after BeginInput sampled the button held, or a
 		// press on a layer that is no longer active) is target=0, as it
 		// was before the v14 key events.
-		else if (!v14_left_release_traced && getenv("XSYS4_STAGE2_TRACE"))
+		else if (!v14_left_release_traced && (getenv("XSYS4_STAGE2_TRACE") || input_trace()))
 			NOTICE("S2 click ms=%u key=%d pos=%d,%d target=0", SDL_GetTicks(), VK_LBUTTON,
 					cur_pos.x, cur_pos.y);
 		drag_state_reset();

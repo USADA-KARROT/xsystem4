@@ -4024,8 +4024,13 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 	case SJUMP: {
 		if (ain->scenario_labels) {
 			scenario_jump(stack_pop().i);
+			if (unlikely(input_trace()))
+				NOTICE("S2 scene ms=%u addr=%zu", SDL_GetTicks(), instr_ptr);
 		} else {
 			scenario_call(stack_pop().i);
+			if (unlikely(input_trace()))
+				NOTICE("S2 scene ms=%u fno=%d name=%s", SDL_GetTicks(), call_stack[0].fno,
+						display_sjis0(ain->functions[call_stack[0].fno].name));
 		}
 		break;
 	}

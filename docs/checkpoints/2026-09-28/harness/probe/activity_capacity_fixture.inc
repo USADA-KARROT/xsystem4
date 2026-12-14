@@ -18,7 +18,8 @@
  * AC4 release/recreate and a complete second generation; AC5 controller
  * removal retains the name until Release; AC6 two real VM resets;
  * AC7 explicit SJIS rule; AC8 non-v14 capacity bounds (v11/v13/v15)
- * and duplicate guards.
+ * and duplicate guards; AC9 XSYS4_INPUT_TRACE: one S2 activity line per
+ * ReadActivityFile, none without it.
  * The duplicate Create=true guard preserves the port's existing behavior;
  * native Create rejects duplicates. It is not a native semantic claim.
  *
@@ -508,10 +509,90 @@ static void actcap8_guards(void)
 	actcap_cleanup();
 }
 
+/* AC9: with XSYS4_INPUT_TRACE, each ReadActivityFile has one line
+ * "S2 activity ms= name= file= ok=" (the name and the file as given, ok as
+ * returned); without it (unset, 0, or XSYS4_STAGE2_TRACE alone) there is
+ * none. Each setting runs in its own process: the switch is read once. */
+static int actcap9_lines(const char *input, const char *stage2, char *first, size_t n)
+{
+	if (input) setenv("XSYS4_INPUT_TRACE", input, 1); else unsetenv("XSYS4_INPUT_TRACE");
+	if (stage2) setenv("XSYS4_STAGE2_TRACE", stage2, 1); else unsetenv("XSYS4_STAGE2_TRACE");
+	actcap_setup();
+	FILE *f = tmpfile();
+	if (!f)
+		return -1;
+	fflush(stdout);
+	fflush(stderr);
+	int o1 = dup(1), o2 = dup(2);
+	dup2(fileno(f), 1);
+	dup2(fileno(f), 2);
+	bool r1 = actcap_read("CapacityItem000");
+	int a = sf_str("CapacityItem001", -1), fl = sf_str("Scene/NoSuchFixture", -1);
+	bool r2 = BU_PE("ReadActivityFile", BU_I(a), BU_I(fl), BU_I(0)).i;
+	heap_unref(a); heap_unref(fl);
+	fflush(stdout);
+	fflush(stderr);
+	dup2(o1, 1);
+	dup2(o2, 2);
+	close(o1);
+	close(o2);
+	ACTCAP_CHECK(r1 && r2, "reads returned %d %d", r1, r2);
+	rewind(f);
+	char line[512];
+	int count = 0;
+	first[0] = 0;
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\n")] = 0;
+		char *at = strstr(line, "S2 activity ");
+		if (!at)
+			continue;
+		char *ms = strstr(at, " name=");
+		if (count == 0 && ms)
+			snprintf(first, n, "%s", ms);
+		else if (count == 1 && ms)
+			snprintf(first + strlen(first), n - strlen(first), "|%s", ms);
+		count++;
+	}
+	fclose(f);
+	actcap_cleanup();
+	return count;
+}
+
+static void actcap9_one(const char *input, const char *stage2, bool on)
+{
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		actcap_failures = actcap_checks = 0;
+		char got[400];
+		int c = actcap9_lines(input, stage2, got, sizeof got);
+		ACTCAP_CHECK(c == (on ? 2 : 0), "XSYS4_INPUT_TRACE %s, XSYS4_STAGE2_TRACE %s: %d S2 activity line(s)",
+			input ? input : "unset", stage2 ? stage2 : "unset", c);
+		if (on)
+			ACTCAP_CHECK(!strcmp(got, " name=CapacityItem000 file=CapacityFixture ok=1|"
+				" name=CapacityItem001 file=Scene/NoSuchFixture ok=1"), "the lines: \"%s\"", got);
+		fflush(stdout);
+		_exit(actcap_failures ? 1 : 0);
+	}
+	int st = 0;
+	bool ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+	ACTCAP_CHECK(ok, "AC9 XSYS4_INPUT_TRACE %s, XSYS4_STAGE2_TRACE %s status=%d",
+		input ? input : "unset", stage2 ? stage2 : "unset", st);
+}
+
+static void actcap9_trace(void)
+{
+	actcap9_one("1", NULL, true);
+	actcap9_one("1", "1", true);
+	actcap9_one("0", NULL, false);
+	actcap9_one(NULL, NULL, false);
+	actcap9_one(NULL, "1", false);
+}
+
 static int test_activity_capacity(void)
 {
 	void (*cases[])(void) = { actcap1_create, actcap2_read, actcap3_release, actcap4_reuse,
-		actcap5_controller, actcap6_reset, actcap7_sjis, actcap8_guards };
+		actcap5_controller, actcap6_reset, actcap7_sjis, actcap8_guards, actcap9_trace };
 	int failed = 0;
 	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		fflush(stdout);

@@ -183,6 +183,13 @@ void input_state_box(const char *text, const char *answer);
 void input_state_shot(const char *name);
 // XSYS4_STAGE2_TRACE is set to something other than "" and "0".
 bool input_stage2_trace(void);
+// XSYS4_INPUT_TRACE is set to something other than "" and "0": a line for
+// each of the player's inputs and few other events, with no other
+// diagnostics and no limit on the number of lines (src/input.c).
+bool input_trace(void);
+// With input_trace: a save file or an engine image read or written (only
+// the file's name, not its folder).
+void input_trace_file(const char *op, const char *path, bool ok);
 void mouse_get_wheel(int *forward, int *back);
 void mouse_clear_wheel(void);
 bool mouse_show_cursor(bool show);
