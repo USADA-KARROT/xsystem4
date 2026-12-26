@@ -116,15 +116,15 @@
  *     stride and layout from the first multi-slot element the Array
  *     library stores; natively the page knows its element width from the
  *     start. Nothing can be read from an empty page, so only AL5 sees it.
- *   - AL2 does not ask for an empty heap after the release. What is left
- *     is printed and comes from elsewhere: an empty string and a CASPosF,
- *     which were left before this change as well and were not traced. None
- *     of these is an array's doing. The count is pinned as it is, 2 other
- *     slots: a known leak, to be lowered when it is fixed. A second empty
- *     string was left until a string that a library function returns handed
- *     its reference over to the function it is passed to
- *     (string-result-args). The empty wrap
- *     boxes are pinned at zero: 11 were left, every one the box this VM gave
+ *   - AL2 asks for an empty heap after the release. What is left is
+ *     printed, and nothing is. None of what was left before was an
+ *     array's doing: a small struct given to an event nobody listens to, until
+ *     DG_CALL released the arguments it is handed (delegate-values); an
+ *     empty string until a v14 string local started as -1 (first-store),
+ *     and another until a string that a library function returns handed its
+ *     reference over to the function it is passed to (string-result-args).
+ *     The empty wrap boxes are pinned at zero: 11 were left, every one the
+ *     box this VM gave
  *     a wrap local that X_ASSIGN then overwrote (HasValue<int> 4 times,
  *     EX_GetNodeNameList twice and five foreach element variables), until a
  *     v14 wrap local started as -1 (wrap-local-init). Six more were left until the HLL call gave back the
@@ -139,10 +139,6 @@
  *     written before has 0 there and its pages come back under the older
  *     rule, the one their reference counts were taken with. The JSON
  *     format has its own "elem-slots" member.
- *   - G1's string literal leaves 5 slots, as before: a sized string array
- *     starts with an empty string per element that the literal's X_ASSIGN
- *     overwrites, and the local's first array slot is replaced the same
- *     way. Natively X_A_INIT 0 leaves the elements unset.
  *   - G3's hand-made and Concat pages: a generic page nobody declared
  *     multi-slot keeps the older rule, every slot a reference.
  *
@@ -581,8 +577,7 @@ static void al_whole_frame(void)
 	AL_CHECK(gone == AL_PARAMS, "%d of 19 sub-parameter objects outlived the FrameInfo", AL_PARAMS - gone);
 	AL_CHECK(params == 0, "%d object(s) of a sub-parameter's struct were left", params);
 	AL_CHECK(keys == 0, "%d key string(s) of a sub-parameter were left", keys);
-	/* known leaks that are not an array's (see the header) */
-	AL_CHECK(boxes == 0 && other == 2, "%d wrap box(es) and %d other slot(s) were left; the known ones are 0 and 2", boxes,
+	AL_CHECK(boxes == 0 && other == 0, "%d wrap box(es) and %d other slot(s) were left, want none", boxes,
 		other);
 	al_show_left();
 }
@@ -816,9 +811,8 @@ static void al_guard_one_slot(void)
 	AL_CHECK(ok, "the string literal is not four strings");
 	if (p)
 		heap_unref(r[0].i);
-	/* as before this change: the four empty strings X_A_INIT gave the
-	 * elements and the local's first array slot stay */
-	AL_CHECK(live_slots() == base + 5, "%+ld live slot(s), was +5", (long)live_slots() - (long)base);
+	/* the elements and the local are stored over nothing */
+	AL_CHECK(live_slots() == base, "%+ld live slot(s), want +0", (long)live_slots() - (long)base);
 
 	/* the int literal Header@2 stores in <vtable> */
 	int st = sp_sno("Header"), obj = alloc_struct(st);

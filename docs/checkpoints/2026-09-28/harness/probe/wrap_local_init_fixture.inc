@@ -1,6 +1,7 @@
-/* wrap-local-init: a v14 local variable declared as a wrap starts as -1, as
- * in the original, and not as a box this VM makes for it; nothing is left
- * when the bytecode's first store overwrites it.
+/* wrap-local-init: a v14 local variable declared as a wrap, a string, an
+ * array or an option starts as -1, as in the original, and not as a box or an
+ * empty slot this VM makes for it; nothing is left when the bytecode's first
+ * store overwrites it.
  *
  * Original (static disassembly of the unpacked executable):
  *   - A call makes the local page with 0x679970, which writes every
@@ -68,9 +69,9 @@
  *        name leads to a function already checked, is skipped (14512 of
  *        37742 here; WL7 goes by function number). On each page every wrap
  *        variable must be -1, a void variable right after a wrap 0, and
- *        every other variable must have the kind of initial value
- *        variable_initval gives its type (wl_expected: 0, -1, a live string,
- *        a slot with no page or an empty delegate page; value options -1),
+ *        every other variable must have the kind of initial value its type
+ *        has (wl_expected: 0, -1 or an empty delegate page; natively a
+ *        string, an array, 0x656b82, and an option, 0x656a44, are -1),
  *        compared by kind, not by value; releasing the pages leaves no live
  *        slot.
  *   WL7  The same table for the frame a call makes (_function_call, the
@@ -402,15 +403,28 @@ static enum wl_kind wl_kind_of(int v)
 	return WK_OTHER;
 }
 
-/* What a local of this type starts as: a wrap -1 (the box below version 14);
- * every other type what variable_initval gives it (value options -1). */
+/* What a local of this type starts as. In version 14 a wrap, a string, an
+ * array and an option are -1; every other type, and every type below version
+ * 14, is what variable_initval gives it (value options -1). */
 static enum wl_kind wl_expected(const struct ain_type *t)
 {
 	if (ain_option_type_is_value(t))
 		return WK_MINUS1;
+	if (ain->version >= 14) {
+		switch (t->data) {
+		case AIN_WRAP:
+		case AIN_STRING:
+		case AIN_ARRAY_TYPE:
+		case AIN_ARRAY:
+		case AIN_OPTION:
+			return WK_MINUS1;
+		default:
+			break;
+		}
+	}
 	switch (t->data) {
 	case AIN_WRAP:
-		return ain->version >= 14 ? WK_MINUS1 : WK_BOX;
+		return WK_BOX;
 	case AIN_STRING:
 		return WK_STRING;
 	case AIN_STRUCT:

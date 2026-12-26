@@ -13,6 +13,8 @@ static void third_review_probe_step(void);
 static void working_cards_probe_step(void);
 static void option_array_probe_step(void);
 static void array_literal_probe_step(void);
+static void array_emptied_probe_step(void);
+static void delegate_values_probe_step(void);
 static void global_init_probe_step(void);
 static void global_init_probe_return(int fno);
 static void delegate_cursor_probe_step(void);
@@ -54,6 +56,8 @@ static void probe_step(unsigned op) {
     working_cards_probe_step();
     option_array_probe_step();
     array_literal_probe_step();
+    array_emptied_probe_step();
+    delegate_values_probe_step();
     global_init_probe_step();
     delegate_cursor_probe_step();
     array_construct_probe_step();
@@ -62,6 +66,22 @@ static void probe_step(unsigned op) {
 }
 static size_t live_slots(void) {
     size_t n=0;for(size_t i=2;i<heap_size;i++)if(HEAP_REF(i)>0)n++;return n;
+}
+// A new object's wrap<struct> members hold nothing until its constructor
+// stores something there. For a case that uses an object it did not construct:
+// gives each of them (and those of the objects made) an object of its own.
+static void give_wrapped_objects(int slot,int depth) {
+    if(depth>8||slot<=1||!heap_index_valid(slot)||!heap[slot].page||heap[slot].page->type!=STRUCT_PAGE)return;
+    int no=heap[slot].page->index;
+    if(no<0||no>=ain->nr_structures)return;
+    for(int m=0;m<ain->structures[no].nr_members;m++) {
+        const struct ain_type *t=&ain->structures[no].members[m].type;
+        if(t->data!=AIN_WRAP||!t->array_type||t->array_type->data!=AIN_STRUCT||t->struc<0
+           ||heap[slot].page->values[m].i!=-1)continue;
+        int inner=alloc_struct(t->struc);
+        heap[slot].page->values[m].i=inner;
+        give_wrapped_objects(inner,depth+1);
+    }
 }
 static void call_method0(int fno,int object) {
     int sp=stack_ptr,csp=call_stack_ptr;
@@ -251,6 +271,9 @@ static void init_probe(const char *path) {
 #include "string_result_args_fixture.inc"
 #include "array_string_store_fixture.inc"
 #include "snapshot_pages_fixture.inc"
+#include "array_emptied_fixture.inc"
+#include "first_store_fixture.inc"
+#include "delegate_values_fixture.inc"
 #include "parts_copy_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
@@ -423,6 +446,9 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"snapshot-pages"))return test_snapshot_pages();
     if(!strcmp(argv[2],"snapshot-pages-file"))return test_snapshot_pages_file();
     if(!strcmp(argv[2],"parts-copy"))return test_parts_copy();
+    if(!strcmp(argv[2],"array-emptied"))return test_array_emptied();
+    if(!strcmp(argv[2],"first-store"))return test_first_store();
+    if(!strcmp(argv[2],"delegate-values"))return test_delegate_values();
     if(!strcmp(argv[2],"save-seed"))return test_save_seed();
     if(!strcmp(argv[2],"save-localgame"))return test_save_localgame();
     if(!strcmp(argv[2],"overload-shapes-str"))return test_overload_shapes_str();

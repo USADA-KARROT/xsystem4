@@ -30,8 +30,10 @@
  *       member table, the option and the void members behind it, not by the
  *       allocator's own slot count), and the other members are what they
  *       were (a hash over their types and value classes, taken before the
- *       fix). This AIN has no option of an option: the layer count above
- *       is not tested.
+ *       fix). A wrap<struct> member is -1 (0x6569b8), all 576 of them; this
+ *       VM gave each an object when the hash was taken, and they are
+ *       counted in it as that. This AIN has no option of an option: the
+ *       layer count above is not tested.
  *   OM2 real bytecode whose result the discriminant decides:
  *       WorkerCollection@Limit::get (FUNC 28074, `m_limit ?? 2147483647`) of
  *       a new object is 2147483647 (-1 before the fix) and
@@ -134,7 +136,7 @@ static bool om_option_shape(struct ain_struct *s, int m, int slots)
 #define OM_OTHER_MEMBERS_HASH 0xb16e0152u	/* the same before the fix (95e2da0) */
 static void om_scan(void)
 {
-	int objects = 0, options = 0, two = 0, three = 0, nested = 0, odd = 0, wrong = 0;
+	int objects = 0, options = 0, two = 0, three = 0, nested = 0, odd = 0, wrong = 0, wraps = 0, wraps_none = 0;
 	uint32_t hash = 2166136261u;
 	for (int no = 0; no < ain->nr_structures; no++) {
 		struct ain_struct *s = &ain->structures[no];
@@ -175,6 +177,11 @@ static void om_scan(void)
 			}
 			int v = p->values[m].i;
 			int cls = v == -1 ? 1 : v == 0 ? 2 : v > 0 && heap_index_valid(v) ? 3 : 4;
+			if (t->data == AIN_WRAP && t->array_type && t->array_type->data == AIN_STRUCT && t->struc >= 0) {
+				wraps++;
+				wraps_none += v == -1;
+				cls = 3;
+			}
 			hash = (hash ^ (uint32_t)(t->data * 8 + cls)) * 16777619u;
 		}
 		/* Not released: these objects were never constructed, and their
@@ -187,6 +194,7 @@ static void om_scan(void)
 	 * there by the void members after each option). */
 	OM_CHECK(two == 171 && three == 37, "OM1 %d two-slot and %d three-slot option members, want 171 and 37", two, three);
 	OM_CHECK(odd == 0, "OM1 %d option member(s) have another number of slots than 2 or 3", odd);
+	OM_CHECK(wraps == 576 && wraps_none == 576, "OM1 %d of %d wrap<struct> members are -1, want 576 of 576", wraps_none, wraps);
 	OM_CHECK(hash == OM_OTHER_MEMBERS_HASH, "OM1 the members that are no options changed: hash %08x, want %08x", hash,
 		 OM_OTHER_MEMBERS_HASH);
 	/* The one the battle depends on. */
@@ -249,9 +257,11 @@ static void om_dead_frame(void)
 	int obj = alloc_struct(om_struct("DamageFrameMotionController"));
 	om_call(om_fn("DamageFrameMotionController@2"), obj, 0, NULL);
 	union vm_value *v = heap[obj].page->values;
-	int sub = v[9].i;	/* m_subFrames, allocated with the object */
-	if (sub <= 0 || !heap_index_valid(sub) || !heap[sub].page)
-		om_env("DamageFrameMotionController.m_subFrames was not allocated");
+	/* m_subFrames is given to the object's constructor, which is not run */
+	const struct ain_type *st = &ain->structures[heap[obj].page->index].members[9].type;
+	if (st->data != AIN_WRAP || st->struc != om_struct("DamageSubFrameController") || v[9].i != -1)
+		om_env("DamageFrameMotionController.m_subFrames is not an empty wrap");
+	int sub = v[9].i = alloc_struct(st->struc);
 	om_call(om_fn("DamageSubFrameController@2"), sub, 0, NULL);
 	int update = om_fn("DamageFrameMotionController@Update");
 	/* The target survives: nothing wrote m_deadFrame. */

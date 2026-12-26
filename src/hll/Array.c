@@ -563,12 +563,10 @@ static void Array_Alloc(struct page **array, int numof)
  *    store, when the array holds the element: a release can run a
  *    destructor, which can call this library again. Natively each is
  *    released as its member is assigned.
- *  - A new object here has objects the original's new object does not: the
- *    inner object of a wrap<struct> member (alloc_struct, v14), and the
- *    default object made for a value's -1 struct member. Natively those
- *    slots are -1 (0x6569b8) and nothing is made. Such an object is never
- *    constructed nor seen by a script, so when the copy replaces it, it is
- *    released without its destructor (sv_release_quiet).
+ *  - One object is made here that the original does not make: the default
+ *    object for a value's -1 struct member. It is never constructed nor
+ *    seen by a script, so it is released without its destructor
+ *    (sv_release_quiet).
  *  - Nested values deeper than SV_MAX_DEPTH are left at their defaults (a
  *    guard against a page shared into itself; natively values cannot form
  *    such a cycle). */
@@ -600,11 +598,10 @@ static void sv_release_later(struct sv_pending *p, int slot, bool quiet)
 
 static bool sv_released_by_teardown(enum ain_data_type type);
 
-// Lets go of an object only this VM made (a wrap's inner object alloc_struct
-// gave a new object, a default object made for a -1 member): its last
-// reference frees it as delete_page does, its members released as
-// delete_page_vars releases them, but no destructor runs for it or for an
-// inner object of the same kind. A shared one only loses a reference.
+// Lets go of an object only this VM made (a default object made for a -1
+// member): its last reference frees it as delete_page does, its members
+// released as delete_page_vars releases them, but no destructor runs for it
+// or for an object only it holds. A shared one only loses a reference.
 static void sv_release_quiet(int slot)
 {
 	if (slot <= 1 || !heap_index_valid(slot))
@@ -1752,16 +1749,14 @@ static bool Array_Erase(struct page **array, int index, int length)
 	}
 	int new_size = a->nr_vars - length;
 	if (new_size == 0) {
-		// v14: an emptied array of value structs keeps its element type,
-		// as natively: Erase (0x647a60) removes through vtable +0x5c
-		// (0x67f750), whose last element goes through 0x67f5a0 ->
-		// 0x67ec50, and neither writes the element type (+0x10). Without
-		// the page the next store would not know the struct.
-		// The test is wider than array_value_struct's (any type operand
-		// and rank): v14 PopBack, Free and Clear keep a typed empty page
-		// of any array already, and the page is what lets the next store,
-		// which checks the operand itself, know the struct.
-		if (ain->version >= 14 && a->a_type == AIN_ARRAY_STRUCT) {
+		// v14: an emptied array keeps its element type, as natively: Erase
+		// (0x647a60) removes through vtable +0x5c (0x67f750), whose last
+		// element goes through 0x67f5a0 -> 0x67ec50, and neither writes the
+		// element type (+0x10). PopBack, Free and Clear keep a typed empty
+		// page too. Without the page the next store would not know the
+		// struct of a value element, and Insert and PushBack would make an
+		// array of ints, whose page never releases the objects it holds.
+		if (ain->version >= 14) {
 			struct page *empty = alloc_page(ARRAY_PAGE, a->a_type, 0);
 			empty->array = a->array;
 			free_page(a);

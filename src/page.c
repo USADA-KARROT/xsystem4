@@ -722,10 +722,6 @@ static void init_struct_slot(struct page *page, int idx, struct ain_variable *me
 		// object members. An eager allocation has not run its constructor
 		// and must not be destroyed by that initial DELETE.
 		page->values[idx].i = ain->version >= 14 ? -1 : alloc_struct(member->type.struc);
-	} else if (ain->version >= 14 && is_wrap_struct(member)) {
-		// v14: wrap<struct> — allocate inner struct.
-		// This handles both inheritance (member[0]) and contained structs.
-		page->values[idx].i = alloc_struct(member->type.struc);
 	} else if (ain->version >= 14) {
 		switch (member->type.data) {
 		case AIN_ARRAY_TYPE:
@@ -758,6 +754,9 @@ static void init_struct_slot(struct page *page, int idx, struct ain_variable *me
 		case AIN_STRING:
 		case AIN_DELEGATE:
 		case AIN_FUNC_TYPE:
+		// A wrap has no object yet (0x6569b8), whatever it wraps: the
+		// constructor's first store is an X_ASSIGN without a DELETE, so
+		// an object made here would never be released.
 		case AIN_WRAP:
 		case AIN_IFACE_WRAP:
 		case AIN_OPTION:

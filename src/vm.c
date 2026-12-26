@@ -1127,12 +1127,15 @@ static int scenario_label_addr(const char *lname)
 
 // The value a local starts with on a new local page (a call frame or a scenario
 // page). The original makes the page with 0x679970, which writes each variable
-// with 0x656b10 -> 0x656970: a v14 wrap (type 82, branch 0x6569b8) is -1 in its
-// first slot and 0 in the others (its own void variables here), with no object
-// made. X_ASSIGN (0x66f080) overwrites a local without releasing it, and the
-// bytecode stores a wrap local set at its declaration, or a foreach element
-// variable, with no DELETE before, so a box made here leaked once per call.
-// Before v14 the box stays. A value option starts -1 in its first slot, as it
+// with 0x656b10 -> 0x656970: in v14 a string, an array and an option are -1, and
+// a wrap (type 82, branch 0x6569b8) is -1 in its first slot and 0 in the others
+// (its own void variables here), with no object made. X_ASSIGN (0x66f080) and
+// X_A_INIT overwrite a local without releasing it, and the bytecode often stores
+// the first value with no DELETE before, so anything made here for these types
+// leaked once per call. The bytecode never reads one of them, or hands it on,
+// before it stored a value. A delegate's first store always has the DELETE: it
+// keeps the empty page this VM gives it. Before v14 every type keeps the value
+// variable_initval makes. A value option starts -1 in its first slot, as it
 // was. The original (0x656a44) writes -1 to every slot but the last and sets
 // that last slot, the flag, to no value (0x653610() + 1); here the slots after
 // the first stay 0, so the flag reads as a value. Old difference; not changed.
@@ -1140,8 +1143,18 @@ static union vm_value local_initval(const struct ain_type *t)
 {
 	if (ain_option_type_is_value(t))
 		return (union vm_value){ .i = -1 };
-	if (ain->version >= 14 && t->data == AIN_WRAP)
-		return (union vm_value){ .i = -1 };
+	if (ain->version >= 14) {
+		switch (t->data) {
+		case AIN_WRAP:
+		case AIN_STRING:
+		case AIN_ARRAY_TYPE:
+		case AIN_ARRAY:
+		case AIN_OPTION:
+			return (union vm_value){ .i = -1 };
+		default:
+			break;
+		}
+	}
 	return variable_initval(t->data);
 }
 
@@ -1337,9 +1350,8 @@ static int _function_call(int fno, int return_address)
 				f->vars[i].type.data, fno, display_game0(f->name), i);
 			break;
 		}
-		// A value option (option<int> etc.) and a v14 wrap start as -1:
-		// a slot for them leaked whenever the first store had no DELETE
-		// before it (X_ASSIGN does not unref; see local_initval).
+		// Most v14 locals start as -1: a slot for them leaked whenever the
+		// first store had no DELETE before it (see local_initval).
 		union vm_value initv = local_initval(&f->vars[i].type);
 		heap[slot].page->values[i] = initv;
 		if (ain->version <= 1 && f->vars[i].type.data == AIN_STRUCT) {
@@ -1477,6 +1489,31 @@ static int delegate_return_slots(struct ain_type *type)
 	return ain_return_slots_type(type);
 }
 
+// The value A_REF makes of a page, with a reference of its own: a copy of a
+// delegate, an array or a struct of plain numbers, one more reference of
+// anything else (reference semantics).
+static int v14_page_value_ref(int slot)
+{
+	struct page *p = heap[slot].page;
+	if (p && p->type == DELEGATE_PAGE) {
+		// Game code expects that copying a delegate to a local produces
+		// an independent copy, so that clearing the original doesn't
+		// destroy the copy.
+		int copy = heap_alloc_slot(VM_PAGE);
+		heap_set_page(copy, copy_page(p));
+		return copy;
+	}
+	if (p && p->type == ARRAY_PAGE) {
+		int copy = v14_array_value_copy(p);
+		if (copy > 0)
+			return copy;
+	} else if (p && v14_struct_is_plain_value(p)) {
+		return vm_copy_page(p);
+	}
+	heap_ref(slot);
+	return slot;
+}
+
 /*
  * v14 argument ownership. Callers push interface and option arguments
  * borrowed (X_REF 2; a temporary stays alive in a <dummy> local that the
@@ -1516,21 +1553,10 @@ static int delegate_return_slots(struct ain_type *type)
  * setting it and that call may enter the VM. _MSG pushes its arguments and
  * calls function_call itself, so those are handed over.
  *
- * DG_CALL moves its arguments itself and is not changed. Natively (0x66dce0)
- * it copies an argument of these types before each entry (0x6722e0) and
- * releases the one left when there is no further entry (0x672490). Here
- * neither happens: one entry balances, none leaves the value behind and each
- * further entry releases it once too often.
- *
- * For a struct passed by value that means: with no entry the value stays on
- * the heap for good (the copy A_REF made of a struct of plain numbers, one
- * more reference of the source page for any other struct), and with two or
- * more entries the first handler's return frees it, so the second one reads
- * a freed slot and releases it again. The game's own script subscribes at
- * most one handler to each delegate that takes a struct by value
- * (DG_EventP<CASPosF> and its two-argument forms; found by reading the
- * script, not by running it), and three of those events have none, so the
- * first case happens and the second is not known to.
+ * DG_CALL (delegate_call) keeps the handed-over arguments on the stack for the
+ * whole call. As natively (0x66dce0), each entry gets a copy of them (0x6722e0)
+ * and the values themselves are released when there is no further entry
+ * (0x672490), so it does not matter how many entries the delegate has.
  */
 static bool function_call_args_borrowed;
 
@@ -1969,8 +1995,20 @@ static union vm_value delegate_copy_argument(union vm_value value, enum ain_data
 	// Delegate arguments remain on the caller's stack. A v14 callee local
 	// page owns its reference parameters, which variable_fini releases on
 	// return. Retain the referenced page, preserving the [page, index] alias.
+	// A value handed over (delegate_argument_owned) is copied as A_REF does.
 	if (ain->version >= 14) {
 		switch (type) {
+		case AIN_STRING:
+			if (string_index_valid(value.i))
+				value.i = vm_string_ref(heap_get_string(value.i));
+			break;
+		case AIN_STRUCT:
+		case AIN_ARRAY_TYPE:
+		case AIN_ARRAY:
+		case AIN_DELEGATE:
+			if (value.i > 0 && page_index_valid(value.i))
+				value.i = v14_page_value_ref(value.i);
+			break;
 		case AIN_REF_TYPE:
 		case AIN_WRAP:
 		case AIN_IFACE:
@@ -1986,6 +2024,22 @@ static union vm_value delegate_copy_argument(union vm_value value, enum ain_data
 		}
 	}
 	return value;
+}
+
+// v14: whether a delegate argument of this type comes with a reference of its
+// own, which the call releases at its end (see "v14 argument ownership").
+static bool delegate_argument_owned(enum ain_data_type type)
+{
+	switch (type) {
+	case AIN_STRING:
+	case AIN_STRUCT:
+	case AIN_ARRAY_TYPE:
+	case AIN_ARRAY:
+	case AIN_DELEGATE:
+		return ain->version >= 14;
+	default:
+		return false;
+	}
 }
 
 // Trace (XSYS4_STAGE2_TRACE): the delegate in heap slot `slot` is changed, or
@@ -2117,17 +2171,19 @@ static void delegate_call(int dg_no, int return_address)
 			r[i] = stack_pop();
 		stack_pop(); // dg_index
 		stack_pop(); // dg_page
+		uint32_t next = get_argument(1);
 		// Pop delegate arguments. Pop exactly delegate_param_slots()
-		// values to match DG_CALLBEGIN's push count. No variable_fini
-		// needed — delegate args are borrowed refs without ownership.
-		{
-			int _arg_slots = delegate_param_slots(&ain->delegates[dg_no]);
-			for (int _s = 0; _s < _arg_slots; _s++)
-				stack_pop();
+		// values to match DG_CALLBEGIN's push count, and release those
+		// that were handed over; the others are borrowed.
+		struct ain_function_type *dg = &ain->delegates[dg_no];
+		for (int i = delegate_param_slots(dg) - 1; i >= 0; i--) {
+			int value = stack_pop().i;
+			if (i < dg->nr_arguments && delegate_argument_owned(dg->variables[i].type.data))
+				heap_unref(value);
 		}
 		for (int i = 0; i < return_values; i++)
 			stack_push(r[i]);
-		instr_ptr = get_argument(1);
+		instr_ptr = next;
 	}
 }
 
@@ -2697,6 +2753,33 @@ void vm_call_nopop(int fno, int nargs)
 	instr_ptr = saved_ip;
 }
 
+/*
+ * A handler that was running when an image was written returns to its DG_CALL,
+ * which releases the handed-over arguments when the call is over. An image of
+ * an earlier build has one reference for an argument in both places, the
+ * stack and the handler's local page, which gives it back now: the stack gets
+ * its own. (In an image of this build a struct that is not copied looks the
+ * same and keeps that one reference too many.)
+ */
+static void resume_delegate_arguments(int page_slot, size_t ret_addr, int base_sp)
+{
+	size_t at = ret_addr - instruction_width(DG_CALL);
+	if (ain->version < 14 || ret_addr > ain->code_size || at >= ret_addr
+	    || LittleEndian_getW(ain->code, at) != DG_CALL || !page_index_valid(page_slot))
+		return;
+	int dg_no = LittleEndian_getDW(ain->code, at + 2);
+	if (dg_no < 0 || dg_no >= ain->nr_delegates)
+		return;
+	struct ain_function_type *dg = &ain->delegates[dg_no];
+	struct page *local = heap[page_slot].page;
+	int slots = delegate_param_slots(dg), first = base_sp - 2 - slots;
+	for (int i = 0; first >= 0 && local && i < slots && i < dg->nr_arguments && i < local->nr_vars; i++) {
+		if (delegate_argument_owned(dg->variables[i].type.data)
+		    && stack[first + i].i == local->values[i].i)
+			heap_ref(local->values[i].i);
+	}
+}
+
 static void function_return(void)
 {
 	int trace_raw_sp = stack_ptr;
@@ -2771,6 +2854,8 @@ static void function_return(void)
 			}
 		}
 		rf->dg_resume_pending = false;
+		if (is_dg)
+			resume_delegate_arguments(page_slot, ret_addr, base_sp);
 	}
 
 	if (unlikely(resume_trace != 0) && resume_trace_on()) {
@@ -5037,7 +5122,6 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 		break;
 	}
 	case A_REF: {
-		int copy;
 		int array = stack_pop().i;
 		if (array < 0 || (size_t)array >= heap_size || heap[array].ref <= 0) {
 			stack_push(-1);
@@ -5064,23 +5148,8 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 				} else {
 					stack_push(inner);
 				}
-			} else if (ain->version >= 14 && p && p->type == DELEGATE_PAGE) {
-				// v14 delegates: copy semantics (like pre-v14).
-				// Game code expects that copying a delegate to a local
-				// produces an independent copy, so that clearing the
-				// original doesn't destroy the copy.
-				int slot = heap_alloc_slot(VM_PAGE);
-				heap_set_page(slot, copy_page(p));
-				stack_push(slot);
-			} else if (ain->version >= 14 && p && p->type == ARRAY_PAGE
-					&& (copy = v14_array_value_copy(p)) > 0) {
-				stack_push(copy);
-			} else if (ain->version >= 14 && p && v14_struct_is_plain_value(p)) {
-				stack_push(vm_copy_page(p));
 			} else if (ain->version >= 14) {
-				// v14: reference semantics for structs/arrays
-				heap_ref(array);
-				stack_push(array);
+				stack_push(v14_page_value_ref(array));
 			} else {
 				int slot = heap_alloc_slot(VM_PAGE);
 				heap_set_page(slot, copy_page(p));
@@ -6368,6 +6437,17 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 				page->array.struct_type = sized_slots;
 				page->array.rank = 1;
 				page->array.elem_slots = multi_slots;
+				heap_set_page(slot, page);
+			} else if (ain->version >= 14 && arg == 0 && data_type == AIN_ARRAY_STRING) {
+				// A literal: natively immediate 0 leaves the elements unset
+				// (0x67fee0). The X_ASSIGN after it stores every element
+				// and releases nothing, so a string made here would never
+				// be released.
+				struct page *page = alloc_page(ARRAY_PAGE, data_type, size);
+				for (int i = 0; i < size; i++)
+					page->values[i].i = -1;
+				page->array.struct_type = struct_type;
+				page->array.rank = 1;
 				heap_set_page(slot, page);
 			} else {
 				union vm_value dim = { .i = size };

@@ -184,8 +184,7 @@ static int hp_array(enum ain_data_type type, int struct_type)
 	return heap_alloc_page(alloc_array(1, &zero, type, struct_type, false));
 }
 
-/* Elements of an array slot; an emptied array keeps its slot without a page
- * in this VM (Array_Erase frees the page). */
+/* Elements of an array slot; an array that was never given a page has none. */
 static int hp_numof(int arr)
 {
 	if (arr <= 0 || !heap_index_valid(arr))
@@ -460,6 +459,7 @@ static void hp1_card(void)
 	XC_CHECK(hp_numof(arr) == 0, "precondition: m_uiView of a new collection has %d slot(s)", hp_numof(arr));
 	int view = alloc_struct(sv);
 	uint32_t vseq = heap[view].seq;
+	give_wrapped_objects(view, 0);	/* its constructor, not run here, is given the worker */
 	int worker = heap[view].page->values[m_worker].i;
 	if (!(worker > 0 && heap_index_valid(worker) && heap[worker].page && heap[worker].page->index == sw))
 		xc_env_fail("the card's worker is not a Worker object");

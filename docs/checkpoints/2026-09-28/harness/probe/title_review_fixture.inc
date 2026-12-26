@@ -88,6 +88,7 @@ static void tr_weak_target(void)
 	int reg = tr_fn("SceneTutorial@RegisterEvent");
 	int m_prev = br_member(st, "m_uiPrev"), m_click = br_member(fb, "<OnClickEvent>");
 	int tut = alloc_struct(st);
+	give_wrapped_objects(tut, 0); /* not constructed here */
 	int prev = heap[tut].page->values[m_prev].i;
 	TR_CHECK(prev > 1 && heap_index_valid(prev) && heap[prev].page && heap[prev].page->index == fb,
 		 "m_uiPrev is not a FooterButton (%d)", prev);

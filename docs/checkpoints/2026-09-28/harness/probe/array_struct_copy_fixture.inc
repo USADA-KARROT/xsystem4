@@ -174,9 +174,8 @@
  *        shape of its own): Add runs no function at all; the element shares
  *        the value's wrapped object, which is destroyed once after both go.
  *        Also one level deeper (T's own wrap<U>, U given the destructor).
- *        Natively the new element's wrap slot is -1 (0x6569b8) and no other
- *        object is made; here the inner objects alloc_struct gave the new
- *        element go without their destructors (port strategy).
+ *        The new element's wrap slot is -1 (0x6569b8) and no other object
+ *        is made.
  *   SC40 The same for the other objects this VM makes for a copy, where
  *        this AIN has the shape (the kinds it has not are printed), the
  *        destructor lent as in SC39: an array member's new struct elements
@@ -281,8 +280,8 @@
  *        element's numbers.
  *   SC28 none into an array without a page, a generic page, or a page of
  *        numbers (no element type known here): stored as -1, nothing made.
- *        A v14 number array emptied by Erase keeps this branch's rule: no
- *        page (only an array of value structs keeps its page).
+ *        A v14 number array emptied by Erase keeps its page and its type,
+ *        as natively (0x67f5a0 does not write the type; array-emptied).
  *   SC29 a wrap box (STRUCT_PAGE with index -1) with operand 2: stored as
  *        it is, one more reference (an unknown shape keeps its handling).
  *   SC30 empty arrays: Fill#0 returns 0, Fill#1 on an empty array returns
@@ -1993,13 +1992,14 @@ static void sc28_none_untyped(void)
 			 hp_numof(arrs[i]), hp_elem(arrs[i], 0));
 		heap_unref(arrs[i]);
 	}
-	/* v14 Erase to empty of a number array: this branch's rule frees the
-	 * page (only an array of value structs keeps it) */
+	/* v14 Erase to empty of a number array: the page and its type stay */
 	union vm_value one = { .i = 1 };
 	int ints = heap_alloc_page(alloc_array(1, &one, AIN_ARRAY_INT, -1, false));
 	hp_hll("Erase", 0, 1, 3, (int[]){ ints, 0, 1 });
-	SC_CHECK(heap_index_valid(ints) && heap[ints].page == NULL, "v14 Erase to empty of a number array: the array has %s; "
-		 "this branch's rule leaves no page", heap[ints].page ? "a page" : "no page");
+	struct page *p = heap_index_valid(ints) ? heap[ints].page : NULL;
+	SC_CHECK(p && p->nr_vars == 0 && p->a_type == AIN_ARRAY_INT && p->array.rank == 1, "v14 Erase to empty of a number array: "
+		 "%s, type %d, %d element(s), want an empty page of type %d", p ? "a page" : "no page", p ? (int)p->a_type : -1,
+		 p ? p->nr_vars : -1, (int)AIN_ARRAY_INT);
 	heap_unref(ints);
 	SC_CHECK(live_slots() == live0, "%zu live slot(s) after, %zu before", live_slots(), live0);
 	printf("SC28 none into an array without an element type: %s\n", xc_failures ? "FAIL" : "ok");
@@ -2113,9 +2113,8 @@ static int sc16_pick(int *mem)
 	return best;
 }
 
-/* The wrapped objects are the inner objects alloc_struct gives each wrap
- * member here; each is one object, shared by the source's element and its
- * copy. */
+/* The wrapped objects are made by the case, one for each wrap member; each
+ * is one object, shared by the source's element and its copy. */
 static void sc16_nested(void)
 {
 	int am;
@@ -2130,6 +2129,7 @@ static void sc16_nested(void)
 	uint32_t wseq[2][64];
 	for (int i = 0; i < 2; i++) {
 		objs[i] = alloc_struct(tno);
+		give_wrapped_objects(objs[i], 0);
 		sc_fill_base(objs[i], 3000 + 100 * i);
 		nw = 0;
 		for (int m = 0; m < ts->nr_members; m++) {
@@ -2401,6 +2401,8 @@ static void sc32_self(void)
 		size_t live0 = live_slots();
 		int objs[2];
 		int arr = sc_filled_array(wrap, 2, objs);
+		for (int i = 0; i < 2; i++)
+			give_wrapped_objects(objs[i], 0);
 		int mw = sc_first(wrap, SC_WRAP);
 		int w0 = sc_page(objs[0])->values[mw].i, w1 = sc_page(objs[1])->values[mw].i;
 		uint32_t s0 = w0 > 0 ? heap[w0].seq : 0, s1 = w1 > 0 ? heap[w1].seq : 0;
@@ -3072,6 +3074,7 @@ static void sc39_one(int sno, int wm, int watched, int depth)
 	size_t live0 = live_slots();
 	int was = sc_lend_dtor(watched);
 	int src = alloc_struct(sno);
+	give_wrapped_objects(src, 0);
 	sc_fill_base(src, 2000);
 	uint32_t sseq = heap[src].seq;
 	int w = sc_page(src)->values[wm].i;
@@ -3109,12 +3112,12 @@ static void sc39_quiet_inner(void)
 	for (int d = 0; d < 2; d++)
 		if (sno[d] >= 0)
 			sc39_one(sno[d], wm[d], watched[d], d);
-	printf("SC39 a new element's own wrap inner objects go without destructors: %s\n", xc_failures ? "FAIL" : "ok");
+	printf("SC39 a new element shares the value's wrapped objects and runs nothing: %s\n", xc_failures ? "FAIL" : "ok");
 }
 
 /* SC40 kind 0: numbers, strings and an array<E> member, E with a non-first
- * wrap<T> (0x67ffb0's elements are new objects here, alloc_struct giving
- * them inner objects); kind 1: numbers, strings and a struct member C with
+ * wrap<T> (0x67ffb0's elements are new objects); kind 1: numbers, strings
+ * and a struct member C with
  * such a wrap (the element's C is made for the copy); kind 2: numbers,
  * strings and a struct member (Fill gives it the defaults through a default
  * object made here); kind 3: numbers, strings and an array of one-slot
@@ -3184,12 +3187,9 @@ static void sc40_quiet_and_wraps(void)
 		int was = sc_lend_dtor(watched[k]);
 		int src = alloc_struct(sno[k]);
 		const struct ain_type *t = &ain->structures[sno[k]].members[mem[k]].type;
-		if (k == 0) {
-			int o = alloc_struct(t->array_type->struc);
-			sc_put_member(src, mem[k], sc_array_of(t->array_type->struc, 1, &o));
-		} else {
-			sc_put_member(src, mem[k], alloc_struct(t->struc));
-		}
+		int o = alloc_struct(k == 0 ? t->array_type->struc : t->struc);
+		give_wrapped_objects(o, 0);
+		sc_put_member(src, mem[k], k == 0 ? sc_array_of(t->array_type->struc, 1, &o) : o);
 		uint32_t seq = heap[src].seq;
 		int arr = hp_array(AIN_ARRAY_STRUCT, sno[k]);
 		int v = sc_handed(src);
