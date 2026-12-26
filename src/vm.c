@@ -1655,6 +1655,113 @@ static void function_call(int fno, int return_address)
 	}
 }
 
+/* Whether slot INDEX of the arguments of script function FNO is a string that
+ * function_call will store in the callee's local page. */
+static bool is_string_argument(int fno, int index)
+{
+	if (fno < 0 || fno >= ain->nr_functions)
+		return false;
+	const struct ain_function *f = &ain->functions[fno];
+	return f->address != 0xFFFFFFFF && f->address < ain->code_size
+		&& index >= 0 && index < f->nr_args && f->vars[index].type.data == AIN_STRING;
+}
+
+/*
+ * v14: whether the string that the current instruction (S_MOD, or a CALLHLL
+ * that returns a string) is about to push goes straight into a string argument
+ * of a script function: the code up to the call only pushes or combines the
+ * arguments after it, or returns the string from the function it was made in.
+ *
+ * function_call takes over the reference of an argument that has the temporary
+ * flag and adds one to any other, so a new string without the flag would keep
+ * its own reference for good. Every other consumer does the same with that
+ * reference whether the flag is set or not, and those that keep the string
+ * with the flag (X_ASSIGN, S_ASSIGN) must not get one: a variable lent to a
+ * function later would then lose its own reference. So the answer is
+ * false for them, and wherever this does not follow the code.
+ */
+bool vm_string_result_is_argument(void)
+{
+	if (ain->version < 14 || instr_ptr + 2 > ain->code_size)
+		return false;
+	int op = get_opcode(instr_ptr);
+	if (op != S_MOD && op != CALLHLL)
+		return false;
+	size_t ip = instr_ptr + instruction_width(op);
+	int pos = stack_ptr;	// the stack slot of the string
+	int above = 0;		// values pushed after it
+	int frame = call_stack_ptr - 1;
+	for (int n = 0; n < 64 && ip + 2 <= ain->code_size; n++) {
+		op = get_opcode(ip);
+		if (op < 0 || op >= NR_OPCODES || ip + instruction_width(op) > ain->code_size)
+			return false;
+		int arg = instructions[op].nr_args ? LittleEndian_getDW(ain->code, ip + 2) : 0;
+		ip += instruction_width(op);
+		switch (op) {
+		case PUSH:
+		case F_PUSH:
+		case S_PUSH:
+		case PUSHLOCALPAGE:
+		case PUSHSTRUCTPAGE:
+		case PUSHGLOBALPAGE:
+			above++;
+			break;
+		case REF:
+		case ADD:
+		case SUB:
+		case MUL:
+		case S_ADD:
+		case S_MOD:
+			if (above < 2)
+				return false;
+			above--;
+			break;
+		case X_REF:
+			if (above < 2 || arg < 1)
+				return false;
+			above += arg - 2;
+			break;
+		case A_REF:
+		case ITOF:
+		case FTOI:
+			if (above < 1)
+				return false;
+			break;
+		case JUMP:
+			ip = (uint32_t)arg;
+			break;
+		case CALLFUNC:
+			return arg >= 0 && arg < ain->nr_functions
+				&& is_string_argument(arg, ain->functions[arg].nr_args - 1 - above);
+		case CALLMETHOD: {
+			// [object, function, arguments]
+			int index = arg - 1 - above;
+			int fno_pos = pos - index - 1;
+			if (index < 0 || fno_pos < 1)
+				return false;
+			int fno = stack[fno_pos].i;
+			return is_string_argument(fno, index) && ain->functions[fno].nr_args == arg;
+		}
+		case RETURN: {
+			if (above || frame < 1)
+				return false;
+			const struct function_call *f = &call_stack[frame--];
+			if (f->is_delegate_call || f->resumed || f->return_address == VM_RETURN
+			    || f->base_sp != pos || f->fno < 0 || f->fno >= ain->nr_functions
+			    || ain->functions[f->fno].return_type.data != AIN_STRING)
+				return false;
+			// a method's result takes the place of its object
+			pos -= f->is_method;
+			ip = f->return_address;
+			break;
+		}
+		default:
+			return false;
+		}
+	}
+	return false;
+}
+
 static void function_return(void);
 
 static void method_call(int fno, int return_address)
@@ -4800,6 +4907,8 @@ static inline __attribute__((always_inline)) enum opcode execute_instruction(enu
 		int dst = heap_alloc_slot(VM_STRING);
 		heap[dst].s = string_format(heap[fmt].s, val, type);
 		heap_unref(fmt);
+		if (vm_string_result_is_argument())
+			heap[dst].ref |= HEAP_TEMP_FLAG;
 		stack_push(dst);
 		break;
 	}

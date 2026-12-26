@@ -105,6 +105,7 @@ struct page *get_local_page(int frame_no);
 struct page *get_struct_page(int frame_no);
 
 int vm_string_ref(struct string *s);
+bool vm_string_result_is_argument(void);
 int vm_copy_page(struct page *page);
 union vm_value vm_copy(union vm_value v, enum ain_data_type type);
 

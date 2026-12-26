@@ -1043,7 +1043,8 @@ static void oa_insert(void)
  * xsystem4 does, not the original: Alloc on a wrap array, for one, keeps
  * the old element and constructs an object ("[A obj]"). The primitive
  * Alloc line was corrected to zero on 2026-10-10 (native 0x67f4a0,
- * 0x6569a9); the other entries still pin the earlier behavior. */
+ * 0x6569a9); the other entries still pin the earlier behavior. A string is
+ * handed over with a reference of its own, as the bytecode does. */
 static const char *const oa_g1_want[] = {
 	"int PushBack#0 left=0 type=14 meta=-1 n=1 [5]",
 	"int Add#0 left=0 type=14 meta=-1 n=2 [5 7]",
@@ -1194,7 +1195,9 @@ static void oa_guard_operands(void)
 	oa_named[1] = sp_str("two");
 	oa_nnamed = 2;
 	int sa[] = { sarr, oa_named[0] }, sb[] = { sarr, oa_named[1] }, sat[] = { sarr, 0 }, ser[] = { sarr, 0, 1 };
+	heap_ref(oa_named[0]);
 	oa_g1_step("string", "PushBack", 0, 2, sarr, 2, sa);
+	heap_ref(oa_named[1]);
 	oa_g1_step("string", "Add", 0, 2, sarr, 2, sb);
 	oa_g1_step("string", "Count", 0, 2, sarr, 1, &sarr);
 	oa_g1_step("string", "At", 1, 2, sarr, 2, sat);

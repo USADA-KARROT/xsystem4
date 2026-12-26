@@ -247,6 +247,9 @@ static void init_probe(const char *path) {
 #include "snapshot_thread_fixture.inc"
 #include "button_setters_fixture.inc"
 #include "afa_search_fixture.inc"
+#include "array_string_lookup_fixture.inc"
+#include "string_result_args_fixture.inc"
+#include "array_string_store_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
     assert(argc==3);init_probe(argv[1]);
@@ -412,6 +415,9 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"snapshot-thread-measure"))return test_snapshot_thread_measure();
     if(!strcmp(argv[2],"button-setters"))return test_button_setters();
     if(!strcmp(argv[2],"afa-search"))return test_afa_search();
+    if(!strcmp(argv[2],"array-string-lookup"))return test_array_string_lookup();
+    if(!strcmp(argv[2],"string-result-args"))return test_string_result_args();
+    if(!strcmp(argv[2],"array-string-store"))return test_array_string_store();
     if(!strcmp(argv[2],"save-seed"))return test_save_seed();
     if(!strcmp(argv[2],"save-localgame"))return test_save_localgame();
     if(!strcmp(argv[2],"overload-shapes-str"))return test_overload_shapes_str();

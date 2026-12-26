@@ -13,7 +13,10 @@ static int fl_run(int lib, int fno, int arr, bool range, int begin, int end, boo
 	stack_push(arr);
 	if (range) { stack_push(begin); stack_push(end); }
 	if (pred) { stack_push(-1); stack_push(key); }
-	else stack_push(key);
+	else {
+		heap_ref(key);	/* the reference that the type operand 2 hands over */
+		stack_push(key);
+	}
 	hll_call(lib, fno, 2);
 	int r = stack_pop().i;
 	assert(stack_ptr == sp);
@@ -65,6 +68,7 @@ static int test_findlast(void)
 	fl_expect("FindLast(E, empty) on empty", fl_run(lib, fl_f, E, false, 0, 0, true, lam), -1);
 	fl_expect("FindLast(E, 0, 9, empty) on empty", fl_run(lib, fl_rf, E, true, 0, 9, true, lam), -1);
 	fl_expect("FindLast(E, \"x\") on empty", fl_run(lib, fl_v, E, false, 0, 0, false, x), -1);
+	fl_expect("references left to x, y and z", HEAP_REF(x) * 100 + HEAP_REF(y) * 10 + HEAP_REF(z), 111);
 	heap_unref(x); heap_unref(y); heap_unref(z);
 	heap_unref(A); heap_unref(B); heap_unref(E);
 	printf("FINDLAST summary: %d failure(s)\n", fl_fail);

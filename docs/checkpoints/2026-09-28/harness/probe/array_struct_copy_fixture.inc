@@ -263,6 +263,8 @@
  *        as a number and its slot is not touched.
  *   SC23 strings (operand 2) in array<string>: this branch's rule (the
  *        array shares the slot, one more reference). Not the original's.
+ *        The value is handed over with a reference of its own, as the
+ *        bytecode does, and the call gives that one back.
  *   SC24 a struct of plain numbers through the real A_REF (which copies it
  *        here, vm.c v14_struct_is_plain_value): the element is not the
  *        source and nothing leaks.
@@ -1804,6 +1806,7 @@ static void sc23_strings(void)
 	size_t live0 = live_slots();
 	int arr = hp_array(AIN_ARRAY_STRING, -1), t = sf_str("sc-text", -1);
 	uint32_t seq = heap[t].seq;
+	heap_ref(t); /* the value's own reference */
 	hp_hll("PushBack", 0, 2, 2, (int[]){ arr, t });
 	SC_CHECK(hp_numof(arr) == 1 && hp_elem(arr, 0) == t && hp_refs(t, seq) == 2,
 		 "a string: element %d, %d reference(s); this branch keeps the slot shared with 2 references", hp_elem(arr, 0),

@@ -71,11 +71,13 @@
  *   HP5  Borrowed: 0x10002 (a wrap), 0x10003 (an interface, two slots) and
  *        0x30002 (an option of a wrap) keep the caller's references and add
  *        the array's; type operand 1 (a plain value) touches no slot.
- *   HP6  Strings with type operand 2 keep this VM's handling (temporary
- *        flag; the array shares the slot): a temporary and an owned string
- *        pushed, an owned one looked up with IsExist. These counts are this
- *        branch's at 8f9cd6d, not the original's (natively the call releases
- *        a string value too and the array holds its own copy).
+ *   HP6  Strings with type operand 2: a temporary and an owned string
+ *        pushed. The call gives the handed-over reference back, as the
+ *        original does. The array shares the slot (natively it holds its own
+ *        copy) and has a reference of its own, without the temporary flag.
+ *        A string that IsExist only compares is given back too
+ *        (array-string-lookup and array-string-store have the others). This
+ *        one fails before the change.
  *   HP7  Version 13 (and 11): the struct of HP2 keeps this branch's v11-v13
  *        rule at 8f9cd6d (nothing given back). Not a v13 game comparison.
  *   HP8  Static premise: in this AIN every CALLHLL whose last argument is a
@@ -92,7 +94,8 @@
  *
  * Where the expectations are xsystem4's, not the original's: the array
  * shares the struct page with the caller (natively the element is a copy and
- * the A_REF copy is freed by the call), strings (HP6), and v11-v13 (HP7).
+ * the A_REF copy is freed by the call), and the slot of a string (HP6), and
+ * v11-v13 (HP7).
  * HP1 needs what the game's start-up would have made (the parts engine's
  * _PreLink forms, the user component manager list as an empty array) and a
  * synthetic activity; the card is allocated without its constructor (its
@@ -791,12 +794,11 @@ static void hp6_strings(void)
 		heap[t].ref |= HEAP_TEMP_FLAG;
 		uint32_t seq = heap[t].seq;
 		hp_hll("PushBack", 0, 2, 2, (int[]){ arr, t });
-		XC_CHECK(hp_alive(t, seq) && heap[t].ref == (2 | HEAP_TEMP_FLAG) && hp_elem(arr, 0) == t,
-			 "PushBack(2) of a temporary string: count word %#x, element %d; this branch keeps %#x (shared slot, flag kept)",
-			 hp_alive(t, seq) ? (unsigned)heap[t].ref : 0u, hp_elem(arr, 0), 2u | HEAP_TEMP_FLAG);
+		XC_CHECK(hp_alive(t, seq) && heap[t].ref == 1 && hp_elem(arr, 0) == t,
+			 "PushBack(2) of a temporary string: count word %#x, element %d; want 0x1 (the array's), element %d",
+			 hp_alive(t, seq) ? (unsigned)heap[t].ref : 0u, hp_elem(arr, 0), t);
 		heap_unref(arr);
-		XC_CHECK(hp_alive(t, seq) && HEAP_REF(t) == 1, "after the string array went the temporary has %d reference(s), want 1",
-			 hp_refs(t, seq));
+		XC_CHECK(!hp_alive(t, seq), "after the string array went the temporary has %d reference(s), want none", hp_refs(t, seq));
 		while (hp_alive(t, seq))
 			heap_unref(t);
 	}
@@ -806,16 +808,19 @@ static void hp6_strings(void)
 		int arr = hp_array(AIN_ARRAY_STRING, -1);
 		int o = sf_str("hp-owned", -1);
 		uint32_t seq = heap[o].seq;
+		heap_ref(o);	/* the reference that is handed over to PushBack */
 		hp_hll("PushBack", 0, 2, 2, (int[]){ arr, o });
-		XC_CHECK(hp_refs(o, seq) == 2, "PushBack(2) of an owned string: %d reference(s); this branch keeps 2", hp_refs(o, seq));
+		XC_CHECK(hp_refs(o, seq) == 2, "PushBack(2) of an owned string: %d reference(s), want 2 (the caller's and the array's)",
+			 hp_refs(o, seq));
+		heap_ref(o);	/* the reference that is handed over to IsExist */
 		int left = hp_hll("IsExist", 0, 2, 2, (int[]){ arr, o });
-		XC_CHECK(left == 1 && hp_refs(o, seq) == 2, "IsExist(2) of that string: %d reference(s); this branch keeps 2", hp_refs(o, seq));
+		XC_CHECK(left == 1 && hp_refs(o, seq) == 2, "IsExist(2) of that string: %d reference(s) left of 3, want 2", hp_refs(o, seq));
 		heap_unref(arr);
 		XC_CHECK(hp_refs(o, seq) == 1, "after the array went the string has %d reference(s), want 1", hp_refs(o, seq));
 		while (hp_alive(o, seq))
 			heap_unref(o);
 	}
-	printf("HP6 strings keep this branch's handling: %s\n", xc_failures ? "FAIL" : "ok");
+	printf("HP6 handed-over strings, stored and compared: %s\n", xc_failures ? "FAIL" : "ok");
 }
 
 static void hp7_legacy(void)

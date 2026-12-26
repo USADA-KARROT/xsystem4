@@ -346,13 +346,29 @@ int hll_generic_slots(int hll_arg3)
  * 0x30002, the interface 0x10003) is borrowed, and one without it (2, the
  * option 0x20002) comes with a reference of its own that the call gives
  * back. The bytecode makes such a value with A_REF, NEW, a function's result
- * or a string expression. Strings keep this VM's temporary flag instead
- * (the array shares the slot with the caller), and v13 and earlier keep
- * their rule; an interface without the wrap bit (low word 3) is not treated.
+ * or a string expression. v13 and earlier keep their rule; an interface
+ * without the wrap bit (low word 3) is not treated.
  */
 static bool hll_param_handed_over(int hll_arg3)
 {
 	return ain->version >= 14 && (hll_arg3 & 0xFFFF) == 2 && !(hll_arg3 & 0x10000);
+}
+
+/*
+ * Gives back the reference that a handed-over value came with. A function
+ * that stores a string (PushBack, Insert, Add) puts the string's own slot in
+ * the array with a reference of the array's, which is the one that stays. The
+ * string is then no temporary of the stack any more: function_call takes over
+ * the reference of a flagged string argument instead of adding one, which
+ * would be the array's as soon as the element is lent to a function.
+ */
+static void hll_param_give_back(int slot)
+{
+	if (string_index_valid(slot))
+		heap[slot].ref &= ~HEAP_TEMP_FLAG;
+	else if (!page_index_valid(slot))
+		return;
+	heap_unref(slot);
 }
 
 void hll_call(int libno, int fno, int hll_arg3)
@@ -800,10 +816,10 @@ void hll_call(int libno, int fno, int hll_arg3)
 			j++;
 			break;
 		case AIN_HLL_PARAM:
-			// v14: give back the reference a handed-over page came with
+			// v14: give back the reference a handed-over object came with
 			// (the value as it was popped, its first slot for an option).
-			if (hll_param_handed_over(hll_arg3) && page_index_valid(heap_slots[i]))
-				heap_unref(heap_slots[i]);
+			if (hll_param_handed_over(hll_arg3))
+				hll_param_give_back(heap_slots[i]);
 			// v14: generic element — skip the extra slots of a multi-slot type
 			j += hll_generic_slots(hll_current_arg3) - 1;
 			break;
@@ -852,6 +868,8 @@ void hll_call(int libno, int fno, int hll_arg3)
 	case AIN_HLL_PARAM:
 		slot = heap_alloc_slot(VM_STRING);
 		heap[slot].s = r.ref;
+		if (f->return_type.data == AIN_STRING && vm_string_result_is_argument())
+			heap[slot].ref |= HEAP_TEMP_FLAG;
 		stack_push(slot);
 		break;
 	case AIN_BOOL:
