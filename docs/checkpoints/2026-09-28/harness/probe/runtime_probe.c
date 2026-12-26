@@ -274,6 +274,7 @@ static void init_probe(const char *path) {
 #include "array_emptied_fixture.inc"
 #include "first_store_fixture.inc"
 #include "delegate_values_fixture.inc"
+#include "resume_prune_fixture.inc"
 #include "parts_copy_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
@@ -449,6 +450,8 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"array-emptied"))return test_array_emptied();
     if(!strcmp(argv[2],"first-store"))return test_first_store();
     if(!strcmp(argv[2],"delegate-values"))return test_delegate_values();
+    if(!strcmp(argv[2],"resume-prune"))return test_resume_prune();
+    if(!strcmp(argv[2],"resume-prune-file"))return test_resume_prune_file();
     if(!strcmp(argv[2],"save-seed"))return test_save_seed();
     if(!strcmp(argv[2],"save-localgame"))return test_save_localgame();
     if(!strcmp(argv[2],"overload-shapes-str"))return test_overload_shapes_str();

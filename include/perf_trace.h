@@ -96,6 +96,9 @@ struct image_page_count {
 	uint64_t ticks;	/* the count's time */
 };
 void perf_trace_snapshot_pages(const char *file, const struct image_page_count *count);
+/* The pages of an image that was read back: how many it had, and how many of
+ * them nothing led to and were dropped (drop_unreachable_pages, resume.c). */
+void perf_trace_resume_prune(int pages, int dropped, uint64_t ticks);
 
 /* One present: interval since the previous one and the swap's own time. */
 void perf_trace_presented(uint64_t interval, uint64_t swap);

@@ -59,7 +59,7 @@ static int rwf_case(const char *what, const char *in_way, void (*fn)(void), bool
 	SP_CHECK(before && n0 > 64, "%s: the first image is %zu bytes", what, n0);
 	if (in_way)
 		SP_CHECK(!mkdir(in_way, 0700), "no folder %s", in_way);
-	heap_ref(ru_string(RWF_SECOND));
+	stack_push(ru_string(RWF_SECOND));	/* where the load finds it */
 	int st = ru_elsewhere(fn);
 	uint8_t *after = ru_bytes("rwf.dat", &n1);
 	rwf_ok = strstr(ru_out, "RWF saved=1") != NULL;
@@ -147,7 +147,7 @@ static int rwf_close_case(bool json, bool in_place, bool fail)
 	size_t n0, n1, calibrated;
 	uint8_t *before = ru_bytes("rwf.dat", &n0);
 	SP_CHECK(before && n0 > 64, "the first image is %zu bytes", n0);
-	heap_ref(ru_string(RWF_SECOND));
+	stack_push(ru_string(RWF_SECOND));	/* where the load finds it */
 	int st = ru_elsewhere(rwf_close_calibrate);
 	uint8_t *sample = ru_bytes("rwf-size.dat", &calibrated);
 	SP_CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0 && !ru_sanitizer()

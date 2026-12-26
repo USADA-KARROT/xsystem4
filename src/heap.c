@@ -633,6 +633,13 @@ bool heap_set_defer_frees(bool defer)
 	return old;
 }
 
+// Whether a slot is being freed, is queued to be, or something under way holds
+// the collector off: slots then have users no page shows.
+bool heap_busy(void)
+{
+	return deferred_count > 0 || deferred_processing || gc_inhibit > 0;
+}
+
 void heap_unref(int slot)
 {
 	// Never unref reserved slots (0=guard, 1=global page) or invalid slots

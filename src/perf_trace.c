@@ -283,6 +283,14 @@ void perf_trace_snapshot_pages(const char *file, const struct image_page_count *
 			top[0] ? top : "none");
 }
 
+void perf_trace_resume_prune(int pages, int dropped, uint64_t ticks)
+{
+	if (!perf_trace_on())
+		return;
+	NOTICE("STAGE2_RESUME_PRUNE t_ms=%llu pages=%d kept=%d dropped=%d us=%.0f", (unsigned long long)SDL_GetTicks64(),
+			pages, pages - dropped, dropped, ms(ticks) * 1000);
+}
+
 static void mode_key(const char *key)
 {
 	NOTICE("STAGE2_MODE t_ms=%llu key=%s msg=%d", (unsigned long long)SDL_GetTicks64(), key, current_msg);

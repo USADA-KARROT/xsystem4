@@ -986,7 +986,12 @@ static void al_resume_round(const char *format)
 	char file[64];
 	snprintf(file, sizeof file, "al-resume-%s.dat", format);
 	/* An image is taken inside a function: enter one (it is not run) and
-	 * leave the two values system.ResumeSave has on the stack. */
+	 * leave the two values system.ResumeSave has on the stack. The load
+	 * keeps what the stack leads to: the four arrays go below them. */
+	stack_push(lit);
+	stack_push(plain);
+	stack_push(structs);
+	stack_push(pushed);
 	int csp = call_stack_ptr;
 	function_call(da_fn("BattleActionPanel::PanelType::GetNameList"), VM_RETURN);
 	stack_push(0);

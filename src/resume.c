@@ -858,7 +858,8 @@ static struct rsave *traced_image_to_rsave(const char *key, struct snapshot_trac
  * heap, and in every image from then on; the count tells from an image how
  * many there are and of what kind. It only reads the copy of the VM's state
  * (and the ain's struct names): the VM's heap and the file are not touched, and
- * nothing is freed.
+ * nothing is freed. (drop_unreachable_pages follows the same rules to free
+ * them when an image is read back.)
  *
  * What the script can get at is found from:
  *  - the global page
@@ -950,6 +951,33 @@ static void image_reach_roots(struct page_marks *m, struct rsave *save)
 	free(x);
 }
 
+static bool page_marks_init(struct page_marks *m, struct rsave *save)
+{
+	size_t size = save->nr_heap_objs > 0 ? save->nr_heap_objs : 0;
+	*m = (struct page_marks){ .heap = save->heap, .size = size };
+	m->mark = calloc(size + 1, 1);
+	m->todo = malloc((size + 1) * sizeof(int32_t));
+	return m->mark && m->todo;
+}
+
+static void page_marks_free(struct page_marks *m)
+{
+	free(m->mark);
+	free(m->todo);
+}
+
+// Reaches everything the pages on the list lead to.
+static void image_reach_all(struct page_marks *m)
+{
+	while (m->nr_todo > 0) {
+		int32_t nr, extra;
+		const int32_t *slots = image_page_slots(m->heap[m->todo[--m->nr_todo]], &nr, &extra);
+		image_reach(m, extra);
+		for (int32_t i = 0; i < nr; i++)
+			image_reach(m, slots[i]);
+	}
+}
+
 static void image_top_structs(struct image_page_count *count, const int32_t *by_struct)
 {
 	for (int no = -1; no < ain->nr_structures; no++) {
@@ -970,22 +998,13 @@ void image_count_pages(struct rsave *save, struct image_page_count *count)
 {
 	uint64_t start = SDL_GetPerformanceCounter();
 	memset(count, 0, sizeof *count);
-	size_t size = save->nr_heap_objs > 0 ? save->nr_heap_objs : 0;
-	struct page_marks m = { .heap = save->heap, .size = size };
-	m.mark = calloc(size + 1, 1);
-	m.todo = malloc((size + 1) * sizeof(int32_t));
+	struct page_marks m;
 	int32_t *by_struct = calloc((size_t)ain->nr_structures + 1, sizeof(int32_t));
-	if (!m.mark || !m.todo || !by_struct)
+	if (!page_marks_init(&m, save) || !by_struct)
 		goto end;
 
 	image_reach_roots(&m, save);
-	while (m.nr_todo > 0) {
-		int32_t nr, extra;
-		const int32_t *slots = image_page_slots(m.heap[m.todo[--m.nr_todo]], &nr, &extra);
-		image_reach(&m, extra);
-		for (int32_t i = 0; i < nr; i++)
-			image_reach(&m, slots[i]);
-	}
+	image_reach_all(&m);
 
 	for (int32_t i = 0; i < m.size; i++) {
 		if (!image_slot_in_use(&m, i))
@@ -1019,8 +1038,7 @@ void image_count_pages(struct rsave *save, struct image_page_count *count)
 	image_top_structs(count, by_struct);
 	count->done = true;
 end:
-	free(m.mark);
-	free(m.todo);
+	page_marks_free(&m);
 	free(by_struct);
 	count->ticks = SDL_GetPerformanceCounter() - start;
 }
@@ -2073,6 +2091,74 @@ static struct rsave *read_rsave(const char *full_path, enum savefile_error *erro
 	return rs;
 }
 
+/*
+ * Frees the pages and strings of an image just read back that nothing leads
+ * to (see image_count_pages for what counts as leading to a page). Earlier
+ * builds left references behind for good, so their images can hold hundreds
+ * of thousands of such pages: every later image writes them again, which is
+ * what makes a step on the map slow. The script cannot get at them, and
+ * nothing else in the port keeps a slot number over a load, so they go
+ * without running destructors (which never ran for them) and without lowering
+ * the reference counts of what they hold. (The port's own: the original's
+ * images have no such pages.)
+ *
+ * The image's copy is walked, which has the same slots as the heap; the roots
+ * are the ones it gives and what vm_resume_frames_loaded put in the frames,
+ * which includes the environments guessed for an image without frame records.
+ * Nothing is dropped below v14, while the heap is in the middle of something
+ * (a load from a destructor), when the walk did not find the global page, or
+ * with XSYS4_KEEP_UNREACHABLE=1. An image in JSON is left as it is.
+ */
+static void drop_unreachable_pages(struct rsave *save)
+{
+	const char *keep = getenv("XSYS4_KEEP_UNREACHABLE");
+	if (ain->version < 14 || (keep && !strcmp(keep, "1")) || heap_busy() || call_stack_ptr <= 0)
+		return;
+	uint64_t start = SDL_GetPerformanceCounter();
+	struct page_marks m;
+	int pages = 0, dropped = 0;
+	if (!page_marks_init(&m, save))
+		goto end;
+	image_reach_roots(&m, save);
+	for (int i = 0; i < call_stack_ptr; i++) {
+		const struct function_call *f = &call_stack[i];
+		image_reach(&m, f->page_slot);
+		image_reach(&m, f->struct_page);
+		image_reach(&m, f->env_page);
+		image_reach(&m, f->delegate_obj_ref);
+		image_reach(&m, f->delegate_env_ref);
+		image_reach(&m, f->resume_dg_page);
+	}
+	image_reach_all(&m);
+	if (global_page_slot >= m.size || m.mark[global_page_slot] != PAGE_REACHED)
+		goto end;
+
+	// the image can name more slots than the heap has now: all empty
+	for (int32_t i = 0; i < m.size && (size_t)i < heap_size; i++) {
+		if (!heap[i].ref)
+			continue;
+		pages++;
+		// slots 0 and 1, the guard page and the global page, always stay
+		if (i <= 1 || m.mark[i] == PAGE_REACHED)
+			continue;
+		dropped++;
+		if (heap[i].type == VM_PAGE && heap[i].page)
+			free_page(heap[i].page);
+		else if (heap[i].type == VM_STRING && heap[i].s)
+			free_string(heap[i].s);
+		heap[i].ref = 0;
+		heap[i].type = 0;
+		heap[i].page = NULL;
+	}
+	if (dropped) {
+		heap_rebuild_free_list();
+		rebuild_delegate_targets();
+	}
+	perf_trace_resume_prune(pages, dropped, SDL_GetPerformanceCounter() - start);
+end:
+	page_marks_free(&m);
+}
+
 static enum savefile_error load_rsave_image(const char *key, const char *path)
 {
 	char *full_path = savedir_path(path);
@@ -2097,6 +2183,7 @@ static enum savefile_error load_rsave_image(const char *key, const char *path)
 		vm_resume_frames_loaded(extra);
 		free(extra);
 	}
+	drop_unreachable_pages(save);
 	rsave_free(save);
 	return SAVEFILE_SUCCESS;
 }

@@ -1300,6 +1300,7 @@ static void sasb4(void)
 	sas_v(d)[0].i = x;
 	sas_v(d)[1].i = 0;
 	heap_ref(lg); /* held by the test across the image */
+	stack_push(lg); /* the load keeps what the stack leads to */
 	xc_ready();
 	XC_CHECK(ri_save("sb4.dat"), "SB4 the image was not written");
 	XC_CHECK(vm_load_image(RI_KEY, "sb4.dat"), "SB4 the image was not read back");

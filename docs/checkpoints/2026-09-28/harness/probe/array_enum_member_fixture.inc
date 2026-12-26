@@ -295,6 +295,8 @@ static int ae4_image(const char *format)
 
 	char file[64];
 	snprintf(file, sizeof file, "ae4-%s.dat", format);
+	stack_push(bbc); /* the load keeps what the stack leads to */
+	stack_push(ctl);
 	int csp = call_stack_ptr;
 	function_call(da_fn("BattleActionPanel::PanelType::GetNameList"), VM_RETURN);
 	stack_push(0);
@@ -555,7 +557,8 @@ static int ae9_deserialize_ref_generic(void)
 	return ae_bad;
 }
 
-/* SaveImage and LoadImage as AE4 does them; false when no image was written. */
+/* SaveImage and LoadImage as AE4 does them; false when no image was written.
+ * The load keeps what the stack leads to: the cases push their objects first. */
 static bool ae_image_cycle(const char *file)
 {
 	int csp = call_stack_ptr;
@@ -604,6 +607,8 @@ static int ae10_image(const char *format, char kind)
 		outer = heap_alloc_page(o);
 		pages[np++] = inner;
 		pages[np++] = outer;
+		stack_push(pages[0]);
+		stack_push(outer);
 	} else {
 		int bbc = alloc_struct(sp_sno("BattleBonusCalculator"));
 		int arr = sp_get(bbc, "m_bonuses");
@@ -614,6 +619,7 @@ static int ae10_image(const char *format, char kind)
 		else
 			heap[arr].page->array.elem_slots = 2;
 		pages[np++] = arr;
+		stack_push(bbc);
 	}
 	char before[3][64], after[3][64];
 	int refs[3];
@@ -694,6 +700,7 @@ static int ae11_image(const char *format, char kind)
 	int ref = HEAP_REF(arr);
 	char file[64];
 	snprintf(file, sizeof file, "ae11-%s-%c.dat", format, kind);
+	stack_push(bbc);
 	SP_CHECK(ae_image_cycle(file), "the %s image was not written", format);
 	ae_meta(ae_arr(arr), after, sizeof after);
 	printf("AE11 %s image, kind %c: page %d %s -> %s, %d -> %d reference(s)\n", format, kind, arr, before, after, ref,

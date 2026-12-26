@@ -86,6 +86,15 @@ static bool st_state(int n)
 	return true;
 }
 
+/* A string of the program, on its stack, where a load finds it (one that
+ * nothing leads to is not in the state a load goes on with). */
+static int st_stack_string(const char *text)
+{
+	int slot = ru_string(text);
+	stack_push(slot);
+	return slot;
+}
+
 static bool st_has_string(const char *text)
 {
 	for (size_t i = 0; i < heap_size; i++) {
@@ -149,7 +158,7 @@ static int st1(void)
 static void st2_save_load(void)
 {
 	st_perf_on();
-	heap_ref(ru_string(ST_FIRST));
+	heap_ref(st_stack_string(ST_FIRST));
 	printf("ST saved=%d\n", ri_save("103.asd"));
 	bool loaded = vm_load_image(RU_KEY, "103.asd");
 	bool first = loaded && st_has_string(ST_FIRST);
@@ -175,11 +184,11 @@ static int st2(void)
 static void st3_save_twice(void)
 {
 	st_perf_on();
-	int a = ru_string(ST_FIRST);
+	int a = st_stack_string(ST_FIRST);
 	heap_ref(a);
 	printf("ST saved first=%d\n", ri_save("103.asd"));
 	heap_unref(a);
-	heap_ref(ru_string(ST_SECOND));
+	heap_ref(st_stack_string(ST_SECOND));
 	printf("ST saved second=%d\n", ri_save("103.asd"));
 	/* the same state, written in the call, for the bytes */
 	st_sync(true);
@@ -305,7 +314,7 @@ static int st5_how;
 static void st5_run(void)
 {
 	st_perf_on();
-	heap_ref(ru_string(ST_FIRST));
+	heap_ref(st_stack_string(ST_FIRST));
 	printf("ST saved=%d\n", ri_save("103.asd"));
 	fflush(stdout);
 	if (st5_how == 0)

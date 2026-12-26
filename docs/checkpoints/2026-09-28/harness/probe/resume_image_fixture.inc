@@ -85,7 +85,9 @@ static void ri_path(char *buf, size_t n, const char *file) { snprintf(buf, n, "%
 /* Write the image the way system.ResumeSave does: from inside a function (a
  * frame of main when the case has pushed none; the rsm writer takes the
  * instruction pointer relative to the innermost frame), the two arguments of
- * the call on top of the stack. */
+ * the call on top of the stack. What a case looks for after the load is on
+ * the stack below them: the load drops the pages that nothing leads to
+ * (resume-prune). */
 static bool ri_save(const char *file)
 {
 	if (call_stack_ptr == 0 && _function_call(ain->main, VM_RETURN) <= 1)
@@ -209,6 +211,8 @@ static int ri1_boxes(void)
 	heap[full].page->values[0].i = obj;
 	heap_ref(obj);
 	heap_ref(full);
+	stack_push(empty);
+	stack_push(full);
 	SP_CHECK(ri_is_box(empty, -1) && ri_is_box(full, obj), "variable_initval(AIN_WRAP) did not make a box");
 	int refs[3] = { HEAP_REF(empty), HEAP_REF(full), HEAP_REF(obj) };
 	uint32_t seqs[2] = { heap[empty].seq, heap[full].seq };
@@ -542,16 +546,22 @@ static int *ri6_strings;
 static int ri6_nstrings;
 
 /* Grow the heap to 16384 slots and fill it to RI6_LEFT free slots with
- * strings, without the collector (it would otherwise run before the load). */
+ * strings and an array of them on the stack, without the collector (it would
+ * otherwise run before the load). */
 static void ri6_fill(void)
 {
 	heap_gc_inhibit();
 	ri6_strings = xcalloc(heap_size * 8, sizeof(int));
-	while (heap_size < 16384 || heap_free_count > RI6_LEFT) {
+	while (heap_size < 16384 || heap_free_count > RI6_LEFT + 1) {
 		char text[32];
 		snprintf(text, sizeof text, "ri6-%d", ri6_nstrings);
 		ri6_strings[ri6_nstrings++] = heap_alloc_string(make_string(text, strlen(text)));
 	}
+	struct page *all = alloc_page(ARRAY_PAGE, AIN_ARRAY_STRING, ri6_nstrings);
+	all->array.rank = 1;
+	for (int i = 0; i < ri6_nstrings; i++)
+		all->values[i].i = ri6_strings[i];
+	stack_push(heap_alloc_page(all));
 }
 
 static void ri6_intrude(void)
@@ -699,6 +709,7 @@ static int ri9_released_before_load(void)
 	ri_bad = 0;
 	int c = alloc_struct(ri_plain_struct());
 	int d = heap_alloc_page(delegate_new_from_method(c, ain->main));
+	stack_push(d);
 	SP_CHECK(ri_entries_for(d, c) == 1, "the delegate has no entry for the object");
 	SP_CHECK(ri_save("ri9.dat"), "the %s image was not written", ri_fmt());
 	heap_unref(c);
@@ -721,6 +732,8 @@ static int ri10_unrelated(void)
 	int sno = ri_plain_struct();
 	int b = alloc_struct(sno), g = alloc_struct(sno);
 	int f = heap_alloc_page(delegate_new_from_method(g, ain->main));
+	stack_push(f);
+	stack_push(b);
 	SP_CHECK(ri_save("ri10.dat"), "the %s image was not written", ri_fmt());
 	heap_set_page(f, delegate_append(heap[f].page, b, ain->main));
 	SP_CHECK(ri_entries_for(f, b) == 1 && ri_entries_for(f, g) == 1, "the delegate did not take the second entry");
