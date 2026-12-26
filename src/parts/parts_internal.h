@@ -928,6 +928,9 @@ bool parts_is_controller_root(struct parts *parts);
 // Puts every parts that has no parent or a root as its parent under the root
 // of the controller it belongs to (after loading a save).
 void parts_controller_relink_roots(void);
+// Moves a parts without children, and without a parent other than a root, to
+// the controller with this ID.
+void parts_place_on_controller(struct parts *parts, int id);
 // Diagnostics (XSYS4_PARTS_CTRL_TRACE=1): the controller stack after a change,
 // and a summary of the parts tree.
 bool parts_ctrl_trace_on(void);

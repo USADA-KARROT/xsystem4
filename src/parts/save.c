@@ -977,21 +977,11 @@ static void save_parts(struct iarray_writer *w, struct parts *parts, int version
 	iarray_write_at(w, motion_count_pos, motion_count);
 }
 
-// One parts record. Returns NULL, or why the record cannot be loaded (see
-// PE_Load). A number of 0 or below is loaded as any other: saves have such
-// records (parts with no state).
-static const char *load_parts(struct iarray_reader *r, int version)
+// What follows a parts record's number and state, into `parts`. Returns NULL,
+// or why it cannot be loaded.
+static const char *load_parts_record(struct iarray_reader *r, struct parts *parts, int state,
+		int version)
 {
-	int no = iarray_read(r);
-	int state = iarray_read(r);
-	if (r->error)
-		return "the data ends in a parts record";
-	if (state < 0 || state >= PARTS_NR_STATES)
-		return "a parts record's state is not one of its three";
-	struct parts *existing = parts_try_get(no);
-	if (existing && parts_is_controller_root(existing))
-		return "a parts record has the number of a layer";
-	struct parts *parts = parts_get(no);
 	parts->state = state;
 	for (int i = 0; i < PARTS_NR_STATES; i++) {
 		if (!load_parts_state(r, parts, &parts->states[i], version))
@@ -1075,6 +1065,24 @@ static const char *load_parts(struct iarray_reader *r, int version)
 	parts_component_dirty(parts);
 	parts_recalculate_hitbox(parts);
 	return NULL;
+}
+
+// One parts record. Returns NULL, or why the record cannot be loaded (see
+// PE_Load). A number of 0 or below is loaded as any other: saves have such
+// records (parts with no state).
+static const char *load_parts(struct iarray_reader *r, int version)
+{
+	int no = iarray_read(r);
+	int state = iarray_read(r);
+	if (r->error)
+		return "the data ends in a parts record";
+	if (state < 0 || state >= PARTS_NR_STATES)
+		return "a parts record's state is not one of its three";
+	struct parts *existing = parts_try_get(no);
+	if (existing && parts_is_controller_root(existing))
+		return "a parts record has the number of a layer";
+	struct parts *parts = parts_get(no);
+	return load_parts_record(r, parts, state, version);
 }
 
 // The parent numbers of the records make no loop: the update that links a
@@ -1386,6 +1394,54 @@ static bool load_unique_ids(struct iarray_reader *r)
 	return true;
 }
 
+// What a numeral record leaves out (see CURRENT_SAVE_VERSION).
+static void save_numeral_values(struct iarray_writer *w, struct parts_numeral *num)
+{
+	iarray_write(w, num->show_type);
+	iarray_write(w, num->zero_pad);
+	iarray_write(w, num->full_pitch);
+	iarray_write_string_or_null(w, num->cg_name);
+	for (int i = 0; i < 12; i++)
+		iarray_write(w, num->cg_widths[i]);
+	iarray_write_text_style(w, &num->font);
+	iarray_write_float(w, num->font.bold_weight);
+}
+
+// Reads them; with a parts whose state s is a numeral, they become its own
+// and it is drawn again as its setters draw it. False when the data ends.
+static bool load_numeral_values(struct iarray_reader *r, struct parts *parts, int s)
+{
+	int show_type = iarray_read(r);
+	bool zero_pad = iarray_read(r);
+	bool full_pitch = iarray_read(r);
+	struct string *cg_name = iarray_read_string_or_null(r);
+	int widths[12];
+	for (int k = 0; k < 12; k++)
+		widths[k] = iarray_read(r);
+	struct text_style ts = {0};
+	iarray_read_text_style(r, &ts);
+	ts.bold_weight = iarray_read_float(r);
+	if (r->error || !parts || s < 0 || s >= PARTS_NR_STATES
+	    || parts->states[s].type != PARTS_NUMERAL
+	    || show_type < 0 || show_type > PARTS_NUMERAL_SHOW_FONT) {
+		if (cg_name)
+			free_string(cg_name);
+		return !r->error;
+	}
+	struct parts_numeral *num = &parts->states[s].num;
+	num->show_type = show_type;
+	num->zero_pad = zero_pad;
+	num->full_pitch = full_pitch;
+	if (num->cg_name)
+		free_string(num->cg_name);
+	num->cg_name = cg_name;
+	memcpy(num->cg_widths, widths, sizeof widths);
+	num->font = ts;
+	num->unknown_type = false;
+	parts_numeral_update(parts, num);
+	return true;
+}
+
 // The v14 numeral section (see CURRENT_SAVE_VERSION), for the parts whose
 // records the save has.
 static void save_numerals(struct iarray_writer *w, bool save_hidden)
@@ -1408,14 +1464,7 @@ static void save_numerals(struct iarray_writer *w, bool save_hidden)
 			}
 			iarray_write(w, parts->no);
 			iarray_write(w, s);
-			iarray_write(w, num->show_type);
-			iarray_write(w, num->zero_pad);
-			iarray_write(w, num->full_pitch);
-			iarray_write_string_or_null(w, num->cg_name);
-			for (int i = 0; i < 12; i++)
-				iarray_write(w, num->cg_widths[i]);
-			iarray_write_text_style(w, &num->font);
-			iarray_write_float(w, num->font.bold_weight);
+			save_numeral_values(w, num);
 			count++;
 		}
 	}
@@ -1439,39 +1488,8 @@ static bool load_numerals(struct iarray_reader *r)
 	for (int i = 0; i < nr; i++) {
 		int no = iarray_read(r);
 		int s = iarray_read(r);
-		int show_type = iarray_read(r);
-		bool zero_pad = iarray_read(r);
-		bool full_pitch = iarray_read(r);
-		struct string *cg_name = iarray_read_string_or_null(r);
-		int widths[12];
-		for (int k = 0; k < 12; k++)
-			widths[k] = iarray_read(r);
-		struct text_style ts = {0};
-		iarray_read_text_style(r, &ts);
-		ts.bold_weight = iarray_read_float(r);
-		if (r->error) {
-			if (cg_name)
-				free_string(cg_name);
+		if (r->error || !load_numeral_values(r, no > 0 ? parts_try_get(no) : NULL, s))
 			return false;
-		}
-		struct parts *parts = no > 0 ? parts_try_get(no) : NULL;
-		if (!parts || s < 0 || s >= PARTS_NR_STATES || parts->states[s].type != PARTS_NUMERAL
-		    || show_type < 0 || show_type > PARTS_NUMERAL_SHOW_FONT) {
-			if (cg_name)
-				free_string(cg_name);
-			continue;
-		}
-		struct parts_numeral *num = &parts->states[s].num;
-		num->show_type = show_type;
-		num->zero_pad = zero_pad;
-		num->full_pitch = full_pitch;
-		if (num->cg_name)
-			free_string(num->cg_name);
-		num->cg_name = cg_name;
-		memcpy(num->cg_widths, widths, sizeof widths);
-		num->font = ts;
-		num->unknown_type = false;
-		parts_numeral_update(parts, num);
 	}
 	return true;
 }
@@ -1646,6 +1664,289 @@ static bool load_speed_up_disabled(struct iarray_reader *r, bool apply)
 	return true;
 }
 
+/*
+ * SaveParts / LoadParts (v14): one parts as an array of integers, and a parts
+ * made from it. A script copies a parts with them: it takes the parts out of
+ * its parent and its children out of the parts, saves it, loads the array as
+ * a free number and puts the parts and its children back. The array is only
+ * for that; its layout is the port's own and no save has it:
+ *
+ *   "PCPY", PARTS_COPY_VERSION, the number of words, a checksum of the words
+ *   after it, the controller, the parts record (save_parts, in the layout of
+ *   CURRENT_SAVE_VERSION), the values the record leaves out
+ *   (save_copy_values).
+ *
+ * The original (cases 865 and 866: 0x540a40 -> 0x5389a0, 0x540b40 ->
+ * 0x538a50) writes the component's parameter block and its widget, and reads
+ * them into the parts with the number given. From there:
+ *   - the delegate index and the unique ID (+0x88, +0x8c) stay those of the
+ *     parts loaded into (0x56d9a0 puts them back), so a copy has none;
+ *   - the numbers of other parts in the block, the alpha clipper (+0x120) and
+ *     the parts whose cursor shows this one (+0x124), are read as they were
+ *     written: the copy is clipped by and shown with the same parts.
+ * The block also has the parent's number and the children's. A copy here has
+ * neither, whatever the parts had: it hangs under the root of the controller
+ * the parts was on, like a parts without a parent (the script's parts has no
+ * parent and no children when it is saved).
+ *
+ * Not copied, with a warning: what a check box, a radio box, a scroll bar or
+ * a message window keeps beside the states, and a movie or 3D layer. Not
+ * copied, as they are the input's: the hover and key state; a parts under
+ * the cursor gives a copy in its normal state.
+ */
+#define PARTS_COPY_VERSION 1
+#define PARTS_COPY_HEADER "PCPY"
+#define PARTS_COPY_HEADER_WORDS (sizeof(PARTS_COPY_HEADER) + 3)
+
+static int parts_copy_checksum(int sum, int word)
+{
+	return (int)(((uint32_t)sum ^ (uint32_t)word) * 16777619u);
+}
+
+static bool parts_copy_leaves_out(struct parts *parts)
+{
+	static const struct parts_scrollbar no_scrollbar;
+	for (int i = 0; i < PARTS_NR_STATES; i++) {
+		if (parts->states[i].type == PARTS_MOVIE || parts->states[i].type == PARTS_3DLAYER)
+			return true;
+	}
+	return parts->checkbox || parts->radio_box || parts->scrollbar_look || parts->message
+		|| memcmp(&parts->scrollbar, &no_scrollbar, sizeof no_scrollbar);
+}
+
+static void save_copy_values(struct iarray_writer *w, struct parts *parts)
+{
+	iarray_write(w, parts->is_hovered);
+	iarray_write(w, parts->want_save);
+	iarray_write(w, parts->pixel_hittest);
+	iarray_write(w, parts->edit_hidden);
+	iarray_write(w, parts->sub_color_mode);
+	iarray_write(w, parts->wheelable);
+	iarray_write(w, parts->speed_up_disabled);
+	iarray_write(w, parts->message_window_effect_link);
+	iarray_write(w, parts->local.reverse_lr);
+	iarray_write(w, parts->local.reverse_tb);
+	for (int i = 0; i < PARTS_NR_STATES; i++)
+		iarray_write(w, parts->cg_deform[i]);
+	for (int i = 0; i < PARTS_NR_SOUND_NAMES; i++)
+		save_uc_string(w, parts->sound_names[i] ? parts->sound_names[i]->text : NULL);
+	for (int i = 0; i < PARTS_NR_STATES; i++) {
+		if (parts->states[i].type != PARTS_NUMERAL)
+			continue;
+		iarray_write(w, parts->states[i].num.unknown_type);
+		if (!parts->states[i].num.unknown_type)
+			save_numeral_values(w, &parts->states[i].num);
+	}
+	save_uc_string(w, parts->user_component_name);
+	iarray_write(w, parts->nr_uc_data / 2);
+	for (int i = 0; i + 1 < parts->nr_uc_data; i += 2) {
+		save_uc_string(w, parts->uc_data[i]);
+		save_uc_string(w, parts->uc_data[i + 1]);
+	}
+	save_uc_string(w, parts->button_cg_name);
+	iarray_write(w, parts->button_disabled);
+	const struct parts_button_text *bt = parts->button_text;
+	iarray_write(w, bt != NULL);
+	if (bt) {
+		save_uc_string(w, bt->text);
+		iarray_write(w, bt->font.type);
+		iarray_write(w, bt->font.size);
+		iarray_write(w, bt->font.r);
+		iarray_write(w, bt->font.g);
+		iarray_write(w, bt->font.b);
+		iarray_write_float(w, bt->font.bold);
+		iarray_write_float(w, bt->font.edge);
+		iarray_write(w, bt->font.edge_r);
+		iarray_write(w, bt->font.edge_g);
+		iarray_write(w, bt->font.edge_b);
+		iarray_write(w, bt->text_pos);
+		iarray_write(w, bt->char_space);
+		iarray_write(w, bt->line_space);
+	}
+}
+
+// Into a new parts whose record was loaded. False when the data ends or has
+// a string that is not one.
+static bool load_copy_values(struct iarray_reader *r, struct parts *parts)
+{
+	bool ok = true;
+	if (iarray_read(r))
+		parts->state = PARTS_STATE_DEFAULT;
+	parts->want_save = !!iarray_read(r);
+	parts->pixel_hittest = !!iarray_read(r);
+	parts_set_edit_hidden(parts, !!iarray_read(r));
+	parts_set_sub_color_mode(parts, !!iarray_read(r));
+	parts->wheelable = !!iarray_read(r);
+	parts->speed_up_disabled = !!iarray_read(r);
+	parts_set_message_window_effect_link(parts, !!iarray_read(r));
+	bool reverse_lr = !!iarray_read(r);
+	bool reverse_tb = !!iarray_read(r);
+	parts_set_reverse(parts, reverse_lr, reverse_tb);
+	for (int i = 0; i < PARTS_NR_STATES; i++)
+		parts->cg_deform[i] = iarray_read(r);
+	for (int i = 0; i < PARTS_NR_SOUND_NAMES; i++) {
+		char *name = load_uc_string(r, &ok);
+		if (name && name[0])
+			parts_set_sound_name(parts, i, name, strlen(name));
+		free(name);
+	}
+	for (int i = 0; i < PARTS_NR_STATES; i++) {
+		if (parts->states[i].type != PARTS_NUMERAL)
+			continue;
+		if (!iarray_read(r) && !load_numeral_values(r, parts, i))
+			return false;
+	}
+	free(parts->user_component_name);
+	parts->user_component_name = load_uc_string(r, &ok);
+	int pairs = iarray_read(r);
+	if (!ok || r->error || pairs < 0 || (unsigned)pairs > (r->size - r->pos) / 2)
+		return false;
+	for (int i = 0; i < pairs; i++) {
+		char *key = load_uc_string(r, &ok);
+		char *value = load_uc_string(r, &ok);
+		ok = ok && key && value;
+		if (ok)
+			parts_uc_data_set(parts, key, value);
+		free(key);
+		free(value);
+		if (!ok)
+			return false;
+	}
+	// The states are in the record as they were built: nothing is built here.
+	free(parts->button_cg_name);
+	parts->button_cg_name = load_uc_string(r, &ok);
+	parts->button_disabled = !!iarray_read(r);
+	if (iarray_read(r)) {
+		char *text = load_uc_string(r, &ok);
+		parts_button_text_set(parts, text);
+		free(text);
+		struct parts_button_text *bt = parts_get_button_text(parts);
+		bt->font.type = iarray_read(r);
+		bt->font.size = iarray_read(r);
+		bt->font.r = iarray_read(r);
+		bt->font.g = iarray_read(r);
+		bt->font.b = iarray_read(r);
+		bt->font.bold = iarray_read_float(r);
+		bt->font.edge = iarray_read_float(r);
+		bt->font.edge_r = iarray_read(r);
+		bt->font.edge_g = iarray_read(r);
+		bt->font.edge_b = iarray_read(r);
+		bt->text_pos = iarray_read(r);
+		bt->char_space = iarray_read(r);
+		bt->line_space = iarray_read(r);
+	}
+	return ok && !r->error && r->pos == r->size;
+}
+
+// False, with *buffer as it was, for a number without a parts and for a
+// controller's root.
+bool PE_SaveParts(int parts_no, struct page **buffer)
+{
+	if (ain->version < 14)
+		return false;
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts_is_controller_root(parts)) {
+		WARNING("SaveParts: no parts %d to save", parts_no);
+		return false;
+	}
+	if (parts_copy_leaves_out(parts))
+		WARNING("SaveParts: parts %d (component type %d) is copied without what its widget keeps",
+				parts_no, parts->component_type);
+
+	struct iarray_writer w;
+	iarray_init_writer(&w, PARTS_COPY_HEADER);
+	iarray_write(&w, PARTS_COPY_VERSION);
+	unsigned length_pos = iarray_writer_pos(&w);
+	iarray_write(&w, 0);
+	unsigned sum_pos = iarray_writer_pos(&w);
+	iarray_write(&w, 0);
+	iarray_write(&w, parts->controller_no);
+	save_parts(&w, parts, CURRENT_SAVE_VERSION);
+	save_copy_values(&w, parts);
+	iarray_write_at(&w, length_pos, w.size);
+	int sum = 0;
+	for (unsigned i = sum_pos + 1; i < w.size; i++)
+		sum = parts_copy_checksum(sum, w.data[i]);
+	iarray_write_at(&w, sum_pos, sum);
+
+	if (*buffer) {
+		delete_page_vars(*buffer);
+		free_page(*buffer);
+	}
+	*buffer = iarray_to_page(&w);
+	iarray_free_writer(&w);
+	return true;
+}
+
+// Whether the array is one PE_SaveParts wrote, whole and unchanged; the
+// reader is then at the word after the checksum.
+static bool parts_copy_reader(struct iarray_reader *r, struct page *buffer)
+{
+	if (!buffer || buffer->type != ARRAY_PAGE || !iarray_init_reader(r, buffer, PARTS_COPY_HEADER))
+		return false;
+	int version = iarray_read(r);
+	int length = iarray_read(r);
+	int saved = iarray_read(r);
+	if (r->error || version != PARTS_COPY_VERSION || length < 0 || (unsigned)length != r->size
+			|| r->pos != PARTS_COPY_HEADER_WORDS)
+		return false;
+	int sum = 0;
+	for (unsigned i = r->pos; i < r->size; i++)
+		sum = parts_copy_checksum(sum, r->data[i].i);
+	return sum == saved;
+}
+
+// False, with nothing changed, for an array that is not a parts, a number of
+// 0 or below and a controller's number. A parts that has the number already
+// is released first, as Release does it.
+bool PE_LoadParts(int parts_no, struct page **buffer)
+{
+	if (ain->version < 14)
+		return false;
+	struct iarray_reader r;
+	if (!parts_copy_reader(&r, *buffer)) {
+		WARNING("LoadParts: the data for parts %d is not a saved parts", parts_no);
+		return false;
+	}
+	struct parts *old = parts_no > 0 ? parts_try_get(parts_no) : NULL;
+	if (parts_no <= 0 || parts_controller_index(parts_no) >= 0
+			|| (old && parts_is_controller_root(old))) {
+		WARNING("LoadParts: %d is not a number for a parts", parts_no);
+		return false;
+	}
+	int controller = iarray_read(&r);
+	iarray_read(&r);	// the number of the parts that was saved
+	int state = iarray_read(&r);
+	if (r.error || state < 0 || state >= PARTS_NR_STATES)
+		return false;
+
+	if (old)
+		parts_release(parts_no);
+	struct parts *parts = parts_get(parts_no);
+	const int own_controller = parts->controller_no;
+	const char *why = load_parts_record(&r, parts, state, CURRENT_SAVE_VERSION);
+	if (!why && !load_copy_values(&r, parts))
+		why = "the values after the record do not read as a parts'";
+	if (why) {
+		WARNING("LoadParts: parts %d not loaded (%s)", parts_no, why);
+		parts_release(parts_no);
+		return false;
+	}
+	parts->pending_parent = -1;
+	parts->delegate_index = -1;
+	const int link = parts->linked_to;
+	parts->linked_to = parts->linked_from = -1;
+	if (link > 0)
+		parts_set_show_link(parts, link);
+	// The record's controller is a position. The controller of the parts that
+	// was saved, or the one a new parts goes to when that one is gone.
+	bool there = controller == PARTS_CONTROLLER_SYSTEM_OVERLAY
+		|| parts_controller_index(controller) >= 0;
+	parts_place_on_controller(parts, there ? controller : own_controller);
+	parts_dirty(parts);
+	return true;
+}
+
 static bool parts_engine_save(struct page **buffer, bool save_hidden)
 {
 	// get parts into clean state first
@@ -1692,9 +1993,8 @@ static bool parts_engine_save(struct page **buffer, bool save_hidden)
 		// show (and take the cursor) after loading. The original keeps
 		// the flag in each component's own parameter block (written at
 		// 0x5510ad, read at 0x551955); here the numbers follow the parts
-		// list, so every parts record keeps its layout. Saving a single
-		// parts (SaveParts／LoadParts), once implemented, has to carry
-		// the flag as well.
+		// list, so every parts record keeps its layout. The copy of a
+		// single parts (PE_SaveParts) carries the flag as well.
 		unsigned hidden_pos = iarray_writer_pos(&w);
 		iarray_write(&w, 0); // size of the list
 		unsigned hidden = 0;

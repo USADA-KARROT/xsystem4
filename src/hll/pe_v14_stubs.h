@@ -592,6 +592,4 @@ static void PE_stub_SetShowForBackScene(possibly_unused int partsnumber, possibl
 static int PE_stub_CreateUserPartsNumber(void) { return 0; }
 static void PE_stub_ReleaseUserPartsNumber(possibly_unused int id) { }
 static bool PE_stub_LoadBackScene(possibly_unused int savedatabuffer) { return false; }
-static bool PE_stub_SaveParts(possibly_unused int number, possibly_unused int savedatabuffer) { return false; }
-static bool PE_stub_LoadParts(possibly_unused int number, possibly_unused int savedatabuffer) { return false; }
 static void PE_stub_Debug_GetSpriteRect(possibly_unused int partsnumber, possibly_unused int top, possibly_unused int bottom, possibly_unused int left, possibly_unused int right, possibly_unused int state) { }

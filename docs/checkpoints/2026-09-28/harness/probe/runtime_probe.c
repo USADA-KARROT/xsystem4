@@ -251,6 +251,7 @@ static void init_probe(const char *path) {
 #include "string_result_args_fixture.inc"
 #include "array_string_store_fixture.inc"
 #include "snapshot_pages_fixture.inc"
+#include "parts_copy_fixture.inc"
 #include "../deleted_event_fixture.inc"
 int main(int argc,char **argv) {
     assert(argc==3);init_probe(argv[1]);
@@ -421,6 +422,7 @@ int main(int argc,char **argv) {
     if(!strcmp(argv[2],"array-string-store"))return test_array_string_store();
     if(!strcmp(argv[2],"snapshot-pages"))return test_snapshot_pages();
     if(!strcmp(argv[2],"snapshot-pages-file"))return test_snapshot_pages_file();
+    if(!strcmp(argv[2],"parts-copy"))return test_parts_copy();
     if(!strcmp(argv[2],"save-seed"))return test_save_seed();
     if(!strcmp(argv[2],"save-localgame"))return test_save_localgame();
     if(!strcmp(argv[2],"overload-shapes-str"))return test_overload_shapes_str();

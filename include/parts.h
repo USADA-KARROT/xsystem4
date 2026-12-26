@@ -135,6 +135,8 @@ void PE_SetPartsOriginPosMode(int parts_no, int origin_pos_mode);
 int PE_GetPartsOriginPosMode(int parts_no);
 void PE_SetParentPartsNumber(int parts_no, int parent_parts_no);
 int PE_GetParentPartsNumber(int parts_no);
+void PE_ClearChild(int parts_no);
+void PE_InsertChild(int parts_no, int index, int child_no);
 bool PE_SetPartsGroupNumber(int parts_no, int group_no);
 void PE_SetPartsMessageWindowShowLink(int parts_no, bool message_window_show_link);
 bool PE_GetPartsMessageWindowShowLink(int parts_no);
@@ -171,6 +173,9 @@ bool PE_SetPartsRectangleDetectionSize(int parts_no, int w, int h, int state);
 bool PE_SetPartsCGDetectionSize(int parts_no, struct string *cg_name, int state);
 bool PE_Save(struct page **buffer);
 bool PE_SaveWithoutHideParts(struct page **buffer);
+// v14: one parts as an array, and a parts made from it (save.c).
+bool PE_SaveParts(int parts_no, struct page **buffer);
+bool PE_LoadParts(int parts_no, struct page **buffer);
 bool PE_Load(struct page **buffer);
 int PE_AddController(int index);
 void PE_RemoveController(struct page **erase_number_list, int index);

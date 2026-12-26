@@ -1007,6 +1007,17 @@ static int pe_v14_save_slot(int slot, bool make)
 	return inner;
 }
 
+// Puts a new image into the array object of a slot pe_v14_save_slot gave.
+static void pe_v14_replace_image(int slot, struct page *image)
+{
+	struct page *old = heap[slot].page;
+	heap_set_page(slot, image);
+	if (old) {
+		delete_page_vars(old);
+		free_page(old);
+	}
+}
+
 static bool pe_save_to_wrap(int buf_slot, bool (*save)(struct page **))
 {
 	if (ain->version < 14) {
@@ -1028,12 +1039,7 @@ static bool pe_save_to_wrap(int buf_slot, bool (*save)(struct page **))
 	struct page *buf = NULL;
 	if (!save(&buf))
 		return false;
-	struct page *old = heap[slot].page;
-	heap_set_page(slot, buf);
-	if (old) {
-		delete_page_vars(old);
-		free_page(old);
-	}
+	pe_v14_replace_image(slot, buf);
 	return true;
 }
 
@@ -1058,6 +1064,34 @@ static bool PE_v14_Load(int buf_slot)
 	if (buf && !buf->nr_vars)
 		buf = NULL;
 	return PE_Load(&buf);
+}
+
+// bool SaveParts(int Number, wrap<array<int>> SaveDataBuffer) and
+// bool LoadParts(int Number, wrap<array<int>> SaveDataBuffer): one parts in
+// the caller's array (PE_SaveParts). A failed save leaves the array alone.
+static bool PE_v14_SaveParts(int number, int buf_slot)
+{
+	if (ain->version < 14)
+		return false;
+	int slot = pe_v14_save_slot(buf_slot, true);
+	if (slot < 0) {
+		WARNING("SaveParts: argument %d is not an array", buf_slot);
+		return false;
+	}
+	struct page *buf = NULL;
+	if (!PE_SaveParts(number, &buf))
+		return false;
+	pe_v14_replace_image(slot, buf);
+	return true;
+}
+
+static bool PE_v14_LoadParts(int number, int buf_slot)
+{
+	if (ain->version < 14)
+		return false;
+	int slot = pe_v14_save_slot(buf_slot, false);
+	struct page *buf = slot > 0 ? heap[slot].page : NULL;
+	return PE_LoadParts(number, &buf);
 }
 
 // v14 declares: void UpdateComponent(int PassedTime, int ScaledPassedTime,
@@ -2178,6 +2212,10 @@ static void pe_v14_register_batch(int libno)
 	static_library_register(lib, "GetChild", PE_v14_GetChild);
 	static_library_register(lib, "GetChildIndex", PE_v14_GetChildIndex);
 	static_library_register(lib, "IsExistChild", PE_v14_IsExistChild);
+	static_library_register(lib, "ClearChild", PE_ClearChild);
+	static_library_register(lib, "InsertChild", PE_InsertChild);
+	static_library_register(lib, "SaveParts", PE_v14_SaveParts);
+	static_library_register(lib, "LoadParts", PE_v14_LoadParts);
 	static_library_register(lib, "GetUserComponentName", PE_v14_GetUserComponentName);
 	static_library_register(lib, "SetUserComponentName", PE_v14_SetUserComponentName);
 	static_library_register(lib, "SetUserComponentData", PE_v14_SetUserComponentData);

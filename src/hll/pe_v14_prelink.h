@@ -572,6 +572,4 @@
 	static_library_register(&lib_PartsEngine, "CreateUserPartsNumber", PE_stub_CreateUserPartsNumber);
 	static_library_register(&lib_PartsEngine, "ReleaseUserPartsNumber", PE_stub_ReleaseUserPartsNumber);
 	static_library_register(&lib_PartsEngine, "LoadBackScene", PE_stub_LoadBackScene);
-	static_library_register(&lib_PartsEngine, "SaveParts", PE_stub_SaveParts);
-	static_library_register(&lib_PartsEngine, "LoadParts", PE_stub_LoadParts);
 	static_library_register(&lib_PartsEngine, "Debug_GetSpriteRect", PE_stub_Debug_GetSpriteRect);

@@ -3312,6 +3312,56 @@ int PE_GetParentPartsNumber(int parts_no)
 	return -1;
 }
 
+/*
+ * ClearChild (v14 case 170 -> 0x58f270 -> 0x53b270): each child of the parts
+ * goes under the controller's root, as Parts_SetParentPartsNumber(child, 0)
+ * puts it there, in their order. Nothing for a missing parts or a
+ * controller's root (0x53b180 checks +0x234).
+ */
+void PE_ClearChild(int parts_no)
+{
+	if (ain->version < 14)
+		return;
+	struct parts *parts = parts_try_get(parts_no);
+	if (!parts || parts_is_controller_root(parts))
+		return;
+	while (!TAILQ_EMPTY(&parts->children))
+		parts_set_parent_now(TAILQ_FIRST(&parts->children), 0);
+}
+
+/*
+ * InsertChild (v14 case 172 -> 0x58f3c0 -> 0x53b110): the child leaves its
+ * parent, which can be this parts, and becomes this parts' child number
+ * `index`; an index below 0 is 0 and one past the end is the end. As for
+ * AddChild (0x53afb0), nothing happens unless both parts exist, nor for a
+ * controller's root as the child or a child this parts is or is under.
+ */
+void PE_InsertChild(int parts_no, int index, int child_no)
+{
+	if (ain->version < 14)
+		return;
+	struct parts *parts = parts_try_get(parts_no);
+	struct parts *child = parts_try_get(child_no);
+	if (!parts || !child)
+		return;
+	parts_set_parent_now(child, parts_no);
+	if (child->parent != parts)
+		return;
+	TAILQ_REMOVE(&parts->children, child, child_list_entry);
+	struct parts *next = TAILQ_FIRST(&parts->children);
+	for (int i = 0; next && i < index; i++)
+		next = TAILQ_NEXT(next, child_list_entry);
+	if (next)
+		TAILQ_INSERT_BEFORE(next, child, child_list_entry);
+	else
+		TAILQ_INSERT_TAIL(&parts->children, child, child_list_entry);
+	// The order places a box's children, and a user component's first child
+	// takes its origin mode.
+	if (parts->states[0].type == PARTS_LAYOUT_BOX)
+		parts_component_dirty(parts);
+	parts_user_component_dirty(parts);
+}
+
 bool PE_SetPartsGroupNumber(possibly_unused int PartsNumber, possibly_unused int GroupNumber)
 {
 	UNIMPLEMENTED("(%d, %d)", PartsNumber, GroupNumber);
@@ -4079,6 +4129,13 @@ static void ctrl_root_attach(struct parts *parts)
 		parts->parent = root;
 		TAILQ_INSERT_TAIL(&root->children, parts, child_list_entry);
 	}
+}
+
+void parts_place_on_controller(struct parts *parts, int id)
+{
+	parts->controller_no = id;
+	parts_list_resort(parts);
+	ctrl_root_attach(parts);
 }
 
 void parts_controller_relink_roots(void)
