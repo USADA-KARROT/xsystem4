@@ -35,6 +35,12 @@
  *  STAGE2_SNAP_BG      an image written in the background, when it is
  *                      waited for: the thread's time, the size, ok
  *  STAGE2_SNAP_WAIT    a wait for that write that found it still going
+ *  STAGE2_SNAP_PAGES   the pages of an image that was written: how many the
+ *                      script can still get at (reach) and cannot (unreach),
+ *                      how many of these no other one has (unreach_roots),
+ *                      each kind as reach/unreach, the structs with the most
+ *                      unreachable pages as number:pages, the count's time
+ *                      (count_ms; not in main_ms or bg_ms)
  * Each of STAGE2_MSG_SLOW and STAGE2_CLICK_WAIT is printed once per wait, the dialogue's with the call
  * stack. Their times are the sum of the intervals between presents (the
  * frame clock), which is the wall clock at each present.
@@ -55,6 +61,7 @@
 
 #include "system4.h"
 #include "system4/ain.h"
+#include "system4/savefile.h"
 
 #include "perf_trace.h"
 #include "vm.h"
@@ -249,6 +256,31 @@ void perf_trace_snapshot_wait(const char *at, const char *file, uint64_t ticks)
 		return;
 	NOTICE("STAGE2_SNAP_WAIT t_ms=%llu at=%s file=%s waited_ms=%.1f", (unsigned long long)SDL_GetTicks64(), at,
 			file, ms(ticks));
+}
+
+void perf_trace_snapshot_pages(const char *file, const struct image_page_count *count)
+{
+	static const char *const names[IMAGE_PAGE_KINDS] = {
+		[RSAVE_GLOBALS] = "globals", [RSAVE_LOCALS] = "locals", [RSAVE_STRING] = "string",
+		[RSAVE_ARRAY] = "array", [RSAVE_STRUCT] = "struct", [RSAVE_DELEGATE] = "delegate",
+	};
+	if (!perf_trace_on() || !count->done)
+		return;
+	char kinds[256] = "", top[256] = "";
+	size_t n = 0;
+	for (int i = 0; i < IMAGE_PAGE_KINDS; i++) {
+		n += snprintf(kinds + n, sizeof kinds - n, " %s=%d/%d", names[i], count->kind[i].reachable,
+				count->kind[i].unreachable);
+	}
+	n = 0;
+	for (int i = 0; i < IMAGE_PAGE_TOP && count->top[i].pages > 0; i++) {
+		n += snprintf(top + n, sizeof top - n, "%s%d:%d", i ? "," : "", count->top[i].no,
+				count->top[i].pages);
+	}
+	NOTICE("STAGE2_SNAP_PAGES t_ms=%llu file=%s count_ms=%.1f pages=%d reach=%d unreach=%d unreach_roots=%d%s top=%s",
+			(unsigned long long)SDL_GetTicks64(), file, ms(count->ticks), count->pages,
+			count->pages - count->unreachable, count->unreachable, count->unreachable_roots, kinds,
+			top[0] ? top : "none");
 }
 
 static void mode_key(const char *key)

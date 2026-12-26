@@ -78,6 +78,25 @@ void perf_trace_snapshot_done(const char *file, uint64_t ticks, long long bytes,
  * (at), and how long it waited. */
 void perf_trace_snapshot_wait(const char *at, const char *file, uint64_t ticks);
 
+/* The pages of an image's heap, counted by whether anything still leads to
+ * them (image_count_pages, resume.c). An unreachable page is one the script
+ * can no longer get at and that was not freed. Kinds are enum rsave_heap_tag
+ * values, from RSAVE_GLOBALS to RSAVE_DELEGATE. */
+#define IMAGE_PAGE_KINDS 6
+#define IMAGE_PAGE_TOP 8
+struct image_page_count {
+	bool done;	/* false: not counted, nothing is printed */
+	int pages;
+	int unreachable;
+	int unreachable_roots;	/* unreachable, and no unreachable page has them */
+	struct { int reachable, unreachable; } kind[IMAGE_PAGE_KINDS];
+	/* the structs with the most unreachable pages, most first; no is the
+	 * struct's number, -1 for pages of no struct; pages 0 ends the list */
+	struct { int no, pages; } top[IMAGE_PAGE_TOP];
+	uint64_t ticks;	/* the count's time */
+};
+void perf_trace_snapshot_pages(const char *file, const struct image_page_count *count);
+
 /* One present: interval since the previous one and the swap's own time. */
 void perf_trace_presented(uint64_t interval, uint64_t swap);
 /* When video.c closes a 5 s window: the fields appended to its STAGE2_PERF

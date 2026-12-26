@@ -669,6 +669,7 @@ static bool image_write_finish(FILE *fp, bool ok, const char *tmp, const char *f
 
 struct snapshot_trace;
 static struct rsave *traced_image_to_rsave(const char *key, struct snapshot_trace *trace);
+static void traced_image_pages(struct rsave *save, struct snapshot_trace *trace);
 
 static int save_rsave_image(const char *key, const char *path, struct snapshot_trace *trace)
 {
@@ -694,6 +695,8 @@ static int save_rsave_image(const char *key, const char *path, struct snapshot_t
 	bool ok = image_write_finish(fp, error == SAVEFILE_SUCCESS, tmp, full_path);
 	free(tmp);
 	free(full_path);
+	if (ok && trace)
+		traced_image_pages(save, trace);
 	rsave_free(save);
 	return ok;
 }
@@ -761,7 +764,8 @@ static int save_json_image(const char *key, const char *path)
  * With XSYS4_STAGE2_PERF (perf_trace.h) each rsm image gives a STAGE2_SNAP
  * line, one written in the background a STAGE2_SNAP_BG line when it is
  * waited for, and a wait that found the write still going a STAGE2_SNAP_WAIT
- * line.
+ * line. The pages of an image that was written are counted after the write, on
+ * the thread that wrote it (image_count_pages), for a STAGE2_SNAP_PAGES line.
  */
 
 // The script's snapshots, by base name (the script numbers them).
@@ -775,6 +779,7 @@ struct snapshot_trace {
 	uint64_t conv;	// the copy of the VM's state (vm_image_to_rsave)
 	int pages;	// heap pages in it
 	int heap;	// heap slots
+	struct image_page_count count;	// of an image written in the call
 };
 
 enum image_job_event {
@@ -789,6 +794,7 @@ struct image_job {
 	struct rsave *save;	// freed by the thread
 	char *full_path;
 	char *tmp_path;		// "<file>.xs4tmp" (the file itself on Windows)
+	bool count_pages;
 	// Set by the thread.
 	bool in_place;
 	struct { enum image_job_event what; int err; } events[5];
@@ -797,6 +803,7 @@ struct image_job {
 	long long bytes;
 	bool ok;
 	uint64_t ticks;
+	struct image_page_count count;
 	SDL_atomic_t done;
 };
 
@@ -843,6 +850,184 @@ static struct rsave *traced_image_to_rsave(const char *key, struct snapshot_trac
 			trace->pages++;
 	}
 	return save;
+}
+
+/*
+ * Counting the pages of an image that nothing leads to any more. A page whose
+ * reference count was not lowered when its last holder let go stays in the
+ * heap, and in every image from then on; the count tells from an image how
+ * many there are and of what kind. It only reads the copy of the VM's state
+ * (and the ain's struct names): the VM's heap and the file are not touched, and
+ * nothing is freed.
+ *
+ * What the script can get at is found from:
+ *  - the global page
+ *  - each call frame's local page and struct page
+ *  - each frame's closure environment, the object and the environment a
+ *    delegate call holds and the delegate being called, which are in the
+ *    image's frame record (resume_frames_from_comments)
+ *  - the values on the stack
+ * and from every slot of every page found. The types of the slots are not
+ * looked at (v14's generic arrays, boxes and options do not say what they
+ * hold): any value that is the number of a heap slot in use is taken for a
+ * reference to it. An integer that happens to be such a number can hide an
+ * unreachable page; a page in use is never counted as unreachable.
+ */
+struct page_marks {
+	void **heap;
+	int32_t size;
+	uint8_t *mark;	// for each heap slot
+	int32_t *todo;	// reached, their slots not looked at yet
+	int32_t nr_todo;
+};
+
+enum { PAGE_NOT_REACHED = 0, PAGE_REACHED, PAGE_HELD_UNREACHED };
+
+static bool image_slot_in_use(const struct page_marks *m, int32_t slot)
+{
+	return slot >= 0 && slot < m->size && m->heap[slot] != (void*)rsave_null;
+}
+
+static void image_reach(struct page_marks *m, int32_t value)
+{
+	// each slot is put on the list once, so it cannot overflow
+	if (image_slot_in_use(m, value) && m->mark[value] == PAGE_NOT_REACHED) {
+		m->mark[value] = PAGE_REACHED;
+		m->todo[m->nr_todo++] = value;
+	}
+}
+
+// The slots of a page; *extra is a value it holds beside them (-1 if none).
+static const int32_t *image_page_slots(void *obj, int32_t *nr, int32_t *extra)
+{
+	*nr = 0;
+	*extra = -1;
+	switch (*(enum rsave_heap_tag*)obj) {
+	case RSAVE_LOCALS:
+		*extra = ((struct rsave_heap_frame*)obj)->struct_ptr;
+		// fallthrough
+	case RSAVE_GLOBALS:
+		*nr = ((struct rsave_heap_frame*)obj)->nr_slots;
+		return ((struct rsave_heap_frame*)obj)->slots;
+	case RSAVE_ARRAY:
+		*nr = ((struct rsave_heap_array*)obj)->nr_slots;
+		return ((struct rsave_heap_array*)obj)->slots;
+	case RSAVE_STRUCT:
+		*nr = ((struct rsave_heap_struct*)obj)->nr_slots;
+		return ((struct rsave_heap_struct*)obj)->slots;
+	case RSAVE_DELEGATE:
+		*nr = ((struct rsave_heap_delegate*)obj)->nr_slots;
+		return ((struct rsave_heap_delegate*)obj)->slots;
+	case RSAVE_STRING:
+	case RSAVE_NULL:
+		break;
+	}
+	return NULL;
+}
+
+static void image_reach_roots(struct page_marks *m, struct rsave *save)
+{
+	for (int32_t i = 0; i < m->size; i++) {
+		if (*(enum rsave_heap_tag*)m->heap[i] == RSAVE_GLOBALS)
+			image_reach(m, i);
+	}
+	for (int i = 0; i < save->nr_call_frames; i++) {
+		if (save->call_frames[i].type == RSAVE_CALL_STACK_BOTTOM)
+			continue;
+		image_reach(m, save->call_frames[i].local_ptr);
+		image_reach(m, save->call_frames[i].struct_ptr);
+	}
+	for (int i = 0; i < save->stack_size; i++)
+		image_reach(m, save->stack[i]);
+	int nr_frames = resume_saved_frame_count(save);
+	struct resume_frame_extra *x = resume_frames_from_comments(save, nr_frames);
+	for (int i = 0; x && i < nr_frames; i++) {
+		image_reach(m, x[i].env_page);
+		image_reach(m, x[i].delegate_obj_ref);
+		image_reach(m, x[i].delegate_env_ref);
+		image_reach(m, x[i].dg_page);
+	}
+	free(x);
+}
+
+static void image_top_structs(struct image_page_count *count, const int32_t *by_struct)
+{
+	for (int no = -1; no < ain->nr_structures; no++) {
+		int pages = by_struct[no + 1];
+		int at = IMAGE_PAGE_TOP;
+		while (at > 0 && pages > count->top[at-1].pages)
+			at--;
+		if (at == IMAGE_PAGE_TOP)
+			continue;
+		memmove(&count->top[at+1], &count->top[at], (IMAGE_PAGE_TOP - at - 1) * sizeof count->top[0]);
+		count->top[at].no = no;
+		count->top[at].pages = pages;
+	}
+}
+
+// count->done is false when there was no memory for it.
+void image_count_pages(struct rsave *save, struct image_page_count *count)
+{
+	uint64_t start = SDL_GetPerformanceCounter();
+	memset(count, 0, sizeof *count);
+	size_t size = save->nr_heap_objs > 0 ? save->nr_heap_objs : 0;
+	struct page_marks m = { .heap = save->heap, .size = size };
+	m.mark = calloc(size + 1, 1);
+	m.todo = malloc((size + 1) * sizeof(int32_t));
+	int32_t *by_struct = calloc((size_t)ain->nr_structures + 1, sizeof(int32_t));
+	if (!m.mark || !m.todo || !by_struct)
+		goto end;
+
+	image_reach_roots(&m, save);
+	while (m.nr_todo > 0) {
+		int32_t nr, extra;
+		const int32_t *slots = image_page_slots(m.heap[m.todo[--m.nr_todo]], &nr, &extra);
+		image_reach(&m, extra);
+		for (int32_t i = 0; i < nr; i++)
+			image_reach(&m, slots[i]);
+	}
+
+	for (int32_t i = 0; i < m.size; i++) {
+		if (!image_slot_in_use(&m, i))
+			continue;
+		void *obj = m.heap[i];
+		int kind = *(enum rsave_heap_tag*)obj;
+		count->pages++;
+		if (m.mark[i] == PAGE_REACHED) {
+			count->kind[kind].reachable++;
+			continue;
+		}
+		count->unreachable++;
+		count->kind[kind].unreachable++;
+		int32_t nr, extra;
+		const int32_t *slots = image_page_slots(obj, &nr, &extra);
+		for (int32_t k = -1; k < nr; k++) {
+			int32_t value = k < 0 ? extra : slots[k];
+			if (image_slot_in_use(&m, value) && m.mark[value] == PAGE_NOT_REACHED)
+				m.mark[value] = PAGE_HELD_UNREACHED;
+		}
+		if (kind == RSAVE_STRUCT) {
+			const char *name = ((struct rsave_heap_struct*)obj)->struct_type.name;
+			int no = name && *name ? ain_get_struct(ain, (char*)name) : -1;
+			by_struct[no + 1]++;
+		}
+	}
+	for (int32_t i = 0; i < m.size; i++) {
+		if (image_slot_in_use(&m, i) && m.mark[i] == PAGE_NOT_REACHED)
+			count->unreachable_roots++;
+	}
+	image_top_structs(count, by_struct);
+	count->done = true;
+end:
+	free(m.mark);
+	free(m.todo);
+	free(by_struct);
+	count->ticks = SDL_GetPerformanceCounter() - start;
+}
+
+static void traced_image_pages(struct rsave *save, struct snapshot_trace *trace)
+{
+	image_count_pages(save, &trace->count);
 }
 
 static void image_job_event(struct image_job *job, enum image_job_event what, int err)
@@ -893,9 +1078,11 @@ static int image_job_main(void *data)
 		job->ok = ok;
 		job->bytes = ok ? bytes : -1;
 	}
+	if (job->ok && job->count_pages)
+		image_count_pages(job->save, &job->count);
 	rsave_free(job->save);
 	job->save = NULL;
-	job->ticks = SDL_GetPerformanceCounter() - start;
+	job->ticks = SDL_GetPerformanceCounter() - start - job->count.ticks;
 	SDL_AtomicSet(&job->done, 1);
 	return 0;
 }
@@ -927,6 +1114,7 @@ static void image_job_report(struct image_job *job)
 	}
 	const char *base = path_base(job->full_path);
 	perf_trace_snapshot_done(base, job->ticks, job->bytes, job->ok);
+	perf_trace_snapshot_pages(base, &job->count);
 	if (!job->ok) {
 		WARNING("Snapshot %s was not written (in the background); images are written where they are asked for from now on",
 				display_utf0(base));
@@ -998,6 +1186,7 @@ static int save_rsave_image_background(const char *key, const char *path, struct
 	job->save = save;
 	job->full_path = savedir_path(path);
 	job->tmp_path = image_write_path(job->full_path);
+	job->count_pages = trace != NULL;
 	SDL_AtomicSet(&job->done, 0);
 	image_job = job;
 	image_thread = SDL_CreateThread(image_job_main, "xsys4-image-write", job);
@@ -1031,7 +1220,7 @@ int vm_save_image(const char *key, const char *path)
 		if (background && !image_thread)
 			background = false;
 		if (t) {
-			uint64_t ticks = perf_trace_now() - start;
+			uint64_t ticks = perf_trace_now() - start - t->count.ticks;
 			long long bytes = -1;
 			struct stat st;
 			char *full_path = savedir_path(path);
@@ -1039,6 +1228,7 @@ int vm_save_image(const char *key, const char *path)
 				bytes = st.st_size;
 			free(full_path);
 			perf_trace_snapshot(path_base(path), background, ticks, t->conv, t->pages, t->heap, bytes, ok);
+			perf_trace_snapshot_pages(path_base(path), &t->count);
 		}
 		break;
 	}

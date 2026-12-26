@@ -149,6 +149,11 @@ void vm_wait_image_writes(const char *at);
 // The same, only when `name` (a file in the save folder) is the image being
 // written.
 void vm_wait_image_write_of(const char *name, const char *at);
+struct rsave;
+struct image_page_count;
+// Counts an image's pages by whether the script can still get at them
+// (resume.c); reads the image only.
+void image_count_pages(struct rsave *save, struct image_page_count *count);
 _Noreturn void vm_reset(void);
 void vm_reset_runtime_state(void);
 
