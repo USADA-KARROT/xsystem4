@@ -1,4 +1,61 @@
 build
 *.ain
+!/test/Run/test.ain
 .dir-locals.el
 /subprojects/cglm
+
+# Files of a game: archives, scripts, tables, fonts, movies, programs, start-up
+# settings
+*.afa
+*.afa.*
+*.ain.*
+*.ald
+*.alk
+*.alm
+*.apeg
+*.bgi
+*.dll
+*.ex
+*.exe
+*.exe.*
+*.fnl
+*.slk
+*.wai
+AliceStart.ini
+System40.ini
+!/test/Source/System/System42/System40.ini
+
+# Pictures, sounds and movies taken out of a game's archives
+*.aff
+*.ajp
+*.dcf
+*.flat
+*.jam
+*.mpg
+*.ogg
+*.pactex
+*.pcf
+*.wav
+
+# What the engine writes in a save folder: saves, snapshots, thumbnails,
+# settings, and the file an image is written to first
+*.asd
+*.asd.*
+*.msk
+*.qnt
+*.sav
+*.vsf
+*.xs4tmp
+WindowSetting.json
+
+# Logs of a run (not *.log: docs/ has logs that belong there)
+/*.log
+/logs/
+run-[0-9]*.log
+
+# Build products and caches
+/build-*/
+*.dSYM/
+__pycache__/
+
+.DS_Store

@@ -4,6 +4,40 @@
 
 所有輸出都寫到 repo 外的 `XS4_WORK`，repo 本身不會被弄髒。
 
+## 沒有放掉的頁、讀回快照時清掉、複製部件（2026-12-26）
+
+五個程式提交，新增 9 個模式，全套由 172 增為 181 模式：`7a0fcaf` 加 `array-string-lookup`、`string-result-args`、`array-string-store`（175），`b4416ed` 加 `snapshot-pages`（176），`2f53c7e` 加 `parts-copy`（177），`73a3887` 加 `array-emptied`、`first-store`、`delegate-values`（180），`1adab13` 加 `resume-prune`（181）。九個都不需要外部的快照檔；玩家看得到的事與原因見[沒有放掉的頁](../research/heap-leaks/README.md)與[複製部件](../research/parts-copy/README.md)。下面「沒有修正時」指把該項修正拿掉的引擎配這個探針。
+
+- `array-string-lookup`（`probe/array_string_lookup_fixture.inc`，7 案；沒有修正時 6 案失敗）：腳本把字串交給 `Array.IsExist`、`Find`、`FindLast` 比對，呼叫完那一份引用要還掉。比對的字來自變數、成員、常數、運算式與函式結果，各呼叫多次：結果對、沒有多出來的槽、原來的變數與元素都還在。不是交出來的（wrap、剛好等於字串槽號的整數、空的 option、第 13 版）不可以放。
+- `string-result-args`（`probe/string_result_args_fixture.inc`，12 案；沒有修正時 4 案失敗）：格式化的結果與程式庫回傳的字串，直接當函式或方法的引數、經函式轉手、存進變數／成員／陣列、相加、比較、不用。內容要對、不多留槽；存起來的字串不可以帶「暫存」旗標。
+- `array-string-store`（`probe/array_string_store_fixture.inc`，11 案；沒有修正時 10 案失敗）：`PushBack`、`Add`、`Insert`、`Fill`、`Realloc` 存進去的字串，每個元素剛好一份引用、沒有暫存旗標，借給函式用 50 次之後還在；二分搜尋的比對值要還掉；第 13、11 版照舊。
+- `snapshot-pages`（`probe/snapshot_pages_fixture.inc`，5 案；要放在 `snapshot_thread_fixture.inc` 之後）：診斷 `STAGE2_SNAP_PAGES` 數得對不對（用手數過的狀態）；開或關診斷、背景寫或在呼叫裡寫，檔案逐位元組相同；影像裡指到堆外面的槽不會讀出界；同步寫也有這一行，寫失敗沒有。它是診斷的測試，沒有「修正前」。
+- `parts-copy`（`probe/parts_copy_fixture.inc`，9 案）：`PartsEngine` 的 `SaveParts`、`LoadParts`、`ClearChild`、`InsertChild`。整套複製順序、複本與樣板互不影響、放進直排框、三輪各 30 份不增加部件與槽、狀態以外的值、不能做的呼叫（缺部件、資料被截短或改過）什麼都不變、存檔再讀、第 14 版之前不作用。預期的畫面由案例設的值另外算。修正前的結果沒有記載（四個函式原本是空殼或沒有）。
+- `array-emptied`（`probe/array_emptied_fixture.inc`，5 案；沒有修正時 4 案失敗，剩下那一案是第 13 版照舊的護欄）：陣列刪到空仍是同型別的陣列，之後放進去的東西會放掉；像快取那樣「刪掉再插到最前面」的清單；字串陣列的字面值不多留空字串。
+- `first-store`（`probe/first_store_fixture.inc`，6 案；沒有修正時 6 案都失敗）：AIN 裡每一種 struct 各建一個，只多一個物件；遊戲自己的建構子與函式、小程式各跑多次不留槽；還沒寫過的區域變數被刪、被複製、離開範圍都不會出事；第 13 版照舊。
+- `delegate-values`（`probe/delegate_values_fixture.inc`，4 案；沒有修正時 3 案失敗）：以值傳給委派的字串、struct、陣列、委派，在 0、1、2、3 個處理函式時內容都對、不多留也不多放；在處理函式中間寫的快照，舊建置與這個建置寫的都能接著跑。
+- `resume-prune`（`probe/resume_prune_fixture.inc`，5 案；沒有修正時前 4 案裡 3 案失敗，第 5 案是後來加的；要放在 `snapshot_pages_fixture.inc` 之後）：讀回快照時，走不到的頁丟掉、走得到的（只被呼叫框、堆疊、委派呼叫或一個整數指著的也算）逐頁相同；再寫再讀丟 0 頁；開關與釋放／配置進行中時不清；空槽清單每格剛好一次；寫的時候堆比現在大的影像。
+
+**另外量用的兩個模式，不在 `XS4_MODES`**：`snapshot-pages-file` 與 `resume-prune-file`，用 `XS4_PAGES_IMAGE=<一份快照的複本>` 指定自己玩出來的 `103.asd` 或 `100.asd`。前者數那一份、讀回、再寫、再數；後者比對清掉前後留下的頁，並印花的時間。快照是遊戲進度，不要提交到 repo。
+
+既有的模式改了前提：`findlast`、`hll-param-handover`、`option-array`、`array-struct-copy`、`array-literal`（`7a0fcaf`）；`title-review`、`hll-param-handover`、`option-member`、`array-struct-copy`、`wrap-local-init`、`array-literal`（`73a3887`）；`array-literal`、`array-enum-member`、`struct-assign-string`、`snapshot-thread`、`resume-image`、`resume-write-fallback`（`1adab13`）。最後那一組的原因對以後寫案例也有用：**沒有任何東西指著的物件，讀回快照後就不在了**，要檢查的物件請放在堆疊上。
+
+結果：最後一筆的樹全新建置，兩種編碼各 181 模式，除了 `deleted-event`（預期 87）與 `resume-unreadable`（88，見下一段）都是 0、sanitizer 0；這一批之前就有的 172 個模式，結束碼、預期值、sanitizer 計數與最後一行都和之前相同。`snapshot-thread`、`snapshot-pages`、四個最後加的新模式與一份大的快照另在 ThreadSanitizer 建置上跑過，沒有報告。
+
+**`verify-step.sh` 的最後一行目前會是 `VERDICT FAIL`**，原因只有一個：`resume-unreadable` 的 71 案裡有 2 案（槽數、字串長度是負數的壞快照）在共用程式庫 libsys4 裡寫出界，這個模式因此回 88，而腳本的預期值是 0。這不是新的，要看的是 `summary.txt` 裡**只有**這一行不是 `ok`。
+
+## 劇情回顧、錯誤訊息框、背景寫快照、按鈕的字、曲名搜尋；輸入紀錄（2026-12-15）
+
+五個程式提交各加一個模式，全套由 167 增為 172 模式。都不需要外部的檔。`button-setters` 在沒有這個修正的引擎上跑過，前 8 案中 7 案失敗（第 9 案是後來加的）；其餘四個模式的提交說明沒有記載修正前的結果。
+
+- `backlog-save`（`probe/backlog_save_fixture.inc`，12 案；`ad7e597`）：`AnteaterADVLogList` 的 `Save`、`Load`。三種槽的來回、空陣列什麼都不改、外來或截短或改過一個位元的資料拒絕而且不改內容、繞過一圈的緩衝區、空的內容、1000 頁的大小與時間。
+- `script-notice`（`probe/script_notice_fixture.inc`，8 案；`26652b9`）：`system.Error` 與 `system.MsgBox` 的訊息框。用替身代替真的框，印出拿到的標題、文字、按鈕；同樣的錯誤只跳一次、訊息最多三次、`XSYS4_AUTO_MSGBOX` 與沒有視窗時不跳、三種語言、框開不起來時腳本照樣往下跑。其他模式仍用探針自己的 `system.Error`（遇到沒預期的錯誤就結束）。
+- `snapshot-thread`（`probe/snapshot_thread_fixture.inc`，12 案；`7d680f0`；要放在 `resume_write_fallback_fixture.inc` 之後）：`100.asd`、`102.asd`、`103.asd` 在背景寫。和同步寫逐位元組相同；接著讀、再寫、結束、VM 錯誤都會等；問別的檔不等；資料夾不能寫時下一次起改回在呼叫裡寫。另有 `snapshot-thread-measure`（不在清單）量約 50 萬頁的狀態兩種寫法各停多久。
+- `button-setters`（`probe/button_setters_fixture.inc`，9 案；`4498e92`）：`SetButtonText`、`GetButtonText`、`SetButtonFontProperty`、`GetButtonFontProperty`。換字、換色後三個狀態的圖和 `button-text` 的模型相同；沒有變時不重畫；停用的按鈕；存讀後畫面不變、文字讀到空字串。
+- `afa-search`（`probe/afa_search_fixture.inc`，8 案；`1bc9f89`）：`AFAFactory` 的三個標題搜尋，用現場造的小音檔庫（放在暫存資料夾，結束時刪掉）。開頭、包含、結尾、空字串、兩種編碼的雙位元組字、沒有開的種類、不是字串陣列的引數。
+
+同一段時間的 `6e6eae2`（2026-12-14，輸入紀錄的開關）沒有加模式：`auto-input` 13 → 14 案、`activity-capacity` 8 → 9 案，檢查 `XSYS4_INPUT_TRACE` 開、關、和 `XSYS4_STAGE2_TRACE` 一起開時印的行。
+
 ## 「標準」比例的全螢幕不再切換顯示模式（2026-12-14）
 
 程式 `c6ff778` 沒有新增模式，全套仍是 167 模式；只改 `probe/window_policy_fixture.inc` 的預期。`window-policy` 仍是 41 案，其中 5 案改成預期新的行為（型別 0 的兩個值都用桌面全螢幕），都在型別 0 = 0 或改型別 0 的路上：WP-ASPECT（每一種模式表都進桌面全螢幕、不列也不設模式，沒有可用的模式或 SDL 拒絕時也成功；全螢幕中改型別 0 不碰視窗；檢查 21 → 27 項）、WP-ASPECT-FAILURES（SDL 離開與進入都會失敗時改型別 0 照樣成功、停在全螢幕；9 → 5 項）、WP-LOAD-APPLY（讀進型別 0 = 0 之後是桌面全螢幕、不設模式）、WP-SPACE-ADOPT（認領使用者的空間之後，型別 0 = 0 時「全屏」停在空間裡、「窗口」回到之前的位置與大小）、WP-SPACE-RATIO（在使用者的空間裡改型別 0 兩個方向都不碰視窗，在那一格的最後認領一次；7 → 9 項）。WP-FILTER-FULLSCREEN 只改名稱與一則訊息，檢查相同；其他案沒有改。
@@ -193,6 +227,7 @@ G1c 擴充既有 sound-groups（21 案）與 sound-rewind（10 案），不新�
 | `XS4_MASTER_GAME` | 建議 | 原始母片目錄；設定後，若 `XS4_GAME` 與它相同，所有腳本拒絕執行 |
 | `XS4_WORK` | 否 | 輸出目錄，預設 `~/xsystem4-work`，不可在 repo 內 |
 | `XS4_SRC` | 否 | 要測的 checkout，預設為本 repo |
+| `XS4_PAGES_IMAGE` | 否 | 只給 `snapshot-pages-file` 與 `resume-prune-file`：一份快照（`103.asd`、`100.asd`）的複本 |
 
 ## 指令
 
@@ -200,7 +235,7 @@ G1c 擴充既有 sound-groups（21 案）與 sound-rewind（10 案），不新�
 export XS4_GAME=/path/to/game-workcopy XS4_MASTER_GAME=/path/to/original
 H=docs/checkpoints/2026-09-28/harness
 bash $H/setup.sh                        # 第一次：meson 建兩棵樹（optimized 給 GUI、ASan 給探針）並連結探針
-bash $H/verify-step.sh <tag>            # 重建並跑全部 167 個模式；最後一行 VERDICT PASS/FAIL，exit code 同義
+bash $H/verify-step.sh <tag>            # 重建並跑全部 181 個模式；最後一行 VERDICT PASS/FAIL，exit code 同義
 # 注意：新機器、乾淨的 clone、清過快取或系統更新之後，無視窗的 GL 探針可能因為還沒有 Metal pipeline 快取而報 ENVIRONMENT FAILURE（rc 2）。先用有視窗的引擎跑一次（例如 gui-run.sh）建立快取，再跑 verify。（2026-11-09 補記（U2，程式 `6e4e673`）：這台 Mac 實測，只經 fork、沒有 exec 的子行程也編不出快取裡沒有的著色器，畫不出來；`mosaic-effect` 因此用 posix_spawn 另起輔助模式畫圖。）
 bash $H/before-check.sh <rev> <mode>..  # 用 <rev> 的 src/include 跑指定模式（證明修正前會失敗），結束自動還原
 bash $H/gui-run.sh <name> [秒數]         # 無人值守 GUI：新遊戲、按住 Return、每 1.2 秒點畫面中央、每 2 秒存 framebuffer PNG
@@ -221,6 +256,11 @@ RUN_FROM_TITLE=1 RUN_AUTO_CLICK_SEQ="4000,640,700;8000,640,700;14000,152,130" RU
 - 排程輸入的限制：真實移動取代排程游標只在探針裡用 `SDL_PushEvent` 模擬過，實機沒有用真滑鼠試；右鍵、中鍵在 G8（2026-11-01）的實機示範用過（`rclick`、`mclick`、`down`／`up`），v14 的右／中鍵訊息見〈v14 按鍵事件探針〉（G8 之前移植版 v14 的右鍵不送訊息）；G0 當時的滾輪實機只證實引擎收到且分在不同輸入更新，當時回顧清單因 type 3 未送而不捲；G5 已補 Whole／local wheel 訊息，新增 `wheel-events` 15 案，並以物品清單與回顧實機／受限原版並排驗證步進，仍不代表所有 wheel consumer 已驗證；兩步之間真實游標可以接手滑過狀態，所以有人移動滑鼠經過視窗時，截圖的滑過不可重現（點擊位置不受影響）；排程一直按著鍵時（`down` 沒有對應的 `up`、很長的 MS，或對話框關閉清掉了按鍵狀態但排程仍記得自己按著），這段期間真實移動一直搶不到；視窗沒有鍵盤焦點時，上面那些 HLL 照上游回 false；macOS 的 SDL 在 pump 時才給 Cocoa 事件蓋時間戳，所以設定位置之前做的移動，若在之後才 pump 進來，仍會結束設定的位置（warp 之前的移動晚到時，WARP 結束後先讀到 warp 之前的位置，下一個移動就修正）；前一步的放開還沒被輸入更新讀到、下一步就已到時間時，下一步照舊在下一次 `handle_events` 開始並移動游標，放開就會在新的位置被讀到，所以兩步至少要隔一幀（照舊）；`T,X,Y` 的數字超出 int 是 `sscanf` 的未定義行為（照舊）。
 - 存讀檔驗證用的 GUI 變數：`RUN_STRING_CHARSET=sjis|gbk` 轉給 `XSYS4_STRING_CHARSET`（對照組用）；`RUN_TRACE_SAVE=1` 讓引擎對 SerializeStruct 系列每次呼叫印一行 `SAVE ...`（`XSYS4_TRACE_SAVE`，上限 200 行）；`RUN_SAVE_SEED=<目錄>` 先把該目錄的檔案複製到本次的 `saves/` 再啟動，種子本身不會被寫入，位於 `XS4_SRC` 或 `XS4_MASTER_GAME` 內時拒絕執行。`run.json` 另記錄 `save_seed` 與開始／結束時每個存檔的大小、sha256、mtime（`saves_manifest_start`／`saves_manifest_end`）。
 - 引擎快照與部件的診斷（2026-11-22，R1b）：`XSYS4_RESUME_TRACE`、`XSYS4_PARTS_CTRL_TRACE` 設成空值或 `0` 以外的值時，AIN 14 起的遊戲把診斷印進紀錄；預設關，AIN 14 之前沒有作用。前者印每份寫出或讀回的快照的呼叫框、堆疊下溢、不平衡的返回與沒有環境的閉包讀取；後者印控制器（層）的變動、部件樹的摘要、每次部件存讀的摘要與活動表。只作觀察，不改行為；實機驗收的判讀工具是私人的。
+- 快照的時間與頁數（2026-12-15、2026-12-26）：`XSYS4_STAGE2_PERF=1` 時每寫一份快照印 `STAGE2_SNAP`（`way=bg` 是背景寫、`sync` 是在呼叫裡寫；`main_ms` 是主執行緒停的時間；`pages` 是頁數），背景寫完被等到時印 `STAGE2_SNAP_BG`，真的有等時印 `STAGE2_SNAP_WAIT`（`waited_ms`），`STAGE2_SNAP_PAGES` 把頁分成走得到與走不到；讀回時印 `STAGE2_RESUME_PRUNE`（`pages`、`kept`、`dropped`、花的微秒 `us`）。怎麼讀這些數字見[沒有放掉的頁](../research/heap-leaks/README.md)。
+- 對照用的開關（預設都關）：`XSYS4_SYNC_SNAPSHOTS=1` 每一份快照都在呼叫裡寫（空字串與 `0` 等於沒設）；`XSYS4_KEEP_UNREACHABLE=1` 讀回快照時不清走不到的頁（只認 `1`）。
+- 腳本的錯誤訊息框（2026-12-15 起）：無人操作的執行請設 `XSYS4_AUTO_MSGBOX=ok`，否則腳本回報錯誤時遊戲會停在框上等人按。設了之後紀錄印「Message box not shown (XSYS4_AUTO_MSGBOX)」。`gui-run.sh` 用的 `tooling/run-gui-bounded.py` 已經會設。
+- 輸入紀錄（2026-12-14 起）：`XSYS4_INPUT_TRACE=1` 印玩家的滑鼠鍵、按鍵、滾輪、視窗事件、存檔讀寫與換畫面（`S2 button`、`S2 key`、`S2 window`、`S2 file`、`S2 activity` 等）以及訊息框的開與關（`S2 box`）。按過哪些鍵會留在紀錄裡，分享前請先看過。
+- 劇情回顧（2026-12-15 起）：`XSYS4_STAGE2_TRACE` 多印 `S2 backlog save pages= words=` 與 `S2 backlog load pages=`。
 - 本機若沒有「螢幕錄製」權限，無法擷取單一視窗；請以 framebuffer PNG 作為畫面證據。截圖與存檔都不要提交到 repo。
 
 ## v14 滾輪探針
@@ -625,3 +665,6 @@ RUN_HOLD_KEYS=13,17 RUN_AUTO_CLICK= RUN_SHOTS=0,500,100 \
 - `probe/struct_assign_string_fixture.inc`：`struct-assign-string`（34 案；沒有設 `XS4_SAS_IMAGE` 時 33 案）（2026-11-29），v14 整體指派 struct 時 option／wrap 成員的字串內容、`vm_copy` 遇到字串格的安全網、帶壞格的快照讀回；用到 `save_persist`、`resume_image` 兩個 fixture 的輔助函式（`resume_image_fixture.inc` 要在它之前；目前放在 `resume_unreadable_fixture.inc` 之後）；見上面〈struct 整體指派時 option／wrap 的字串內容〉。
 - `probe/struct_assign_share_fixture.inc`：`struct-assign-share`（29 案；沒有設 `XS4_SHARE_IMAGE` 時 22 案）（2026-11-29），v14 整體指派 struct 時 wrap、interface 與它們的 option 成員、元素是 wrap（內層不是字串）或 interface、或是這幾種與 interface 的 wrap 的 option 的陣列成員共用物件，`heap_struct_assign` 先複製再拆舊頁，戰鬥中用回復道具的位元碼案；用到 `struct_assign_string` 的輔助函式與 `resume_image`、`save_persist`、`base_ui`、`first_overload` 幾個 fixture（目前放在 `struct_assign_string_fixture.inc` 之後）；見上面〈struct 整體指派時 wrap 與 interface 成員的共用〉。
 - 這一組改的既有模式：`numeral`（10 → 12 案）新增「字型、連結 CG、CG 三種數字部件的表示タイプ、字型、ＣＧ名與寬度、全角、ゼロパディング 存了之後被改，讀回回到存的值，字型數字讀回後照讀回的字型重畫，之後設的數字也用那個字型；沒有數字部件的存出沒有段」與「沒有數字段的存出（較早的建置）照舊讀」兩案，原本的第十案改成存過的字型數字讀回後帶回字型（以前預期讀回成未定型）；修前（第一回合的引擎碼）新的與改的三案都失敗。`controller-id`、`parts-transform`：控制器編號段之前允許一個六個字的空活動段（舊寫出端沒有、新寫出端有；格式不對時失敗），改寫成第 7 版的輔助函式一併去掉它。`parts-sound-name`：段的順序檢查加上唯一編號段，並允許控制器編號段之前的空活動段。四個模式的案數以外不變。
+- `probe/backlog_save_fixture.inc`、`script_notice_fixture.inc`、`snapshot_thread_fixture.inc`、`button_setters_fixture.inc`、`afa_search_fixture.inc`（2026-12-15）：各一個同名的模式，見上面〈劇情回顧、錯誤訊息框、背景寫快照、按鈕的字、曲名搜尋；輸入紀錄〉。
+- `probe/array_string_lookup_fixture.inc`、`string_result_args_fixture.inc`、`array_string_store_fixture.inc`、`snapshot_pages_fixture.inc`、`array_emptied_fixture.inc`、`first_store_fixture.inc`、`resume_prune_fixture.inc`、`parts_copy_fixture.inc`（2026-12-26）：各一個同名的模式，見上面〈沒有放掉的頁、讀回快照時清掉、複製部件〉。後面的案例用到前面檔案的輔助函式，`#include` 的順序不能換。
+- `probe/delegate_values_fixture.inc`（2026-12-26）：`delegate-values`，見同一節。

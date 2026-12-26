@@ -12,33 +12,36 @@ There is no prebuilt executable at the moment; you need to build from source you
 
 ## Where things stand
 
-Updated 2026-12-14.
+Updated 2026-12-26.
 
 | Item | Status |
 |---|---|
-| Main story | In-game day 89 (see the note below the table) |
-| Automated tests | 167 test modes, each run under two string-encoding configurations; 9 fixed automated play routes; 3 audio/video sync measurements of the opening movie |
-| Latest fix | With the fullscreen aspect ratio set to "standard", full screen no longer switches the screen resolution; when the parts section of the data used for retries or replays is damaged, the game no longer crashes (both 2026-12-14) |
+| Main story | In-game day 107, played by a person; not yet played from start to finish (see the notes below the table) |
+| Automated tests | 181 test modes, each run under two string-encoding configurations. The 9 fixed automated play routes and the audio/video sync measurement of the opening movie were last run on 2026-12-07 and have not been rerun for the fixes from the 2026-12-14 "standard" ratio full screen item onwards |
+| Long automated play | A test program played for 180 minutes without a break (see the notes below the table) |
+| Latest fix | Pauses in dungeons that grew the longer you played; retries that brought back the unused part of old data; the extra menu after clearing the game that had no buttons (all 2026-12-26) |
 | Verified platform | Apple Silicon macOS only |
 
-Main story: up to day 73 the game was played by a person; after that, an automated playthrough (a test program that reads the screen and sends input, not a human) took over from a copy of the day-73 save and has now reached day 89. The automated playthrough uses a build with an added test input switch, and it ran before the 2026-11-29 recovery-item fix. That switch (for automated tests only, off by default) entered this fork with a commit dated 2026-11-30; the automated playthrough used a version from before that commit. No progress-blocking issues have been found up to day 89 (an observation so far, not a guarantee).
+Main story: a person (the maintainer) last played on the evening of 2026-12-15, for about 42 minutes, from day 101 to day 107; the program exited normally and the log has no errors (an observation so far, not a guarantee). That version had the five fixes of 2026-12-15 but not those of 2026-12-26. Earlier there was also an automated playthrough (a test program that reads the screen and sends input, not a human): on 2026-11-29 it went from a copy of the day-73 save to day 89, with a build that had an added test input switch, and before the recovery-item fix of the same day. That switch is for automated tests only and is off by default.
+
+Long automated play: a test program starts from a copy of a day-107 save and repeats sorties, battles and day changes, to see whether pauses grow over time. It is not a human and does not advance the main story. The shop, business, staff management and long story scenes have not been played for that long; instead, each was repeated from a few to a few dozen times, and very little unused data was left each time.
 
 The full story, numbers and evidence behind each fix are kept off this page. See [STATUS](docs/checkpoints/2026-09-28/STATUS.md) and [HANDOFF](docs/checkpoints/2026-09-28/HANDOFF.md) (both in Traditional Chinese only).
 
 ## Recent fixes
 
-Described as a player would see them. Dates are code commit dates. The "Checked" note at the end of each item says how it was verified: "on device (automated playthrough)" means the automated playthrough actually hit it in the game; "on device (automated test)" means fixed automated input, or a situation where the problem was deliberately provoked; "program-level tests only" means it was not checked on the game screen; "speaker output not heard" means we only measured that the sound engine received and played the sound; nobody listened.
+Described as a player would see them. Dates are code commit dates. The "Checked" note at the end of each item says how it was verified: "on device (automated playthrough)" means the automated playthrough actually hit it in the game; "on device (automated test)" means fixed automated input, or a situation where the problem was deliberately provoked; "on device (log of a person playing)" means measurements left behind when the maintainer played; "program-level tests only" means it was not checked on the game screen; "speaker output not heard" means we only measured that the sound engine received and played the sound; nobody listened.
 
+- **2026-12-26**  Pauses when walking on a dungeon map and when a battle starts: they used to get longer the longer one session went on, because some of the data the game was done with was never released; the main sources that were found are now fixed (a few small ones remain, see the research page). Checked: on device (automated test): over 180 minutes of continuous play the pause on a step went from 6.5 ms to 16.4 ms (about 14 ms within the first 10 minutes; after that, the median of each 10 minutes was between 12 and 19 ms); before the fix, 40 minutes took it from 6.3 ms to 52.8 ms (the computer was busy with other work then, so those numbers are on the high side). ([Research](docs/checkpoints/2026-09-28/research/heap-leaks/README.md))
+- **2026-12-26**  Retrying from a map or a battle: the unused part of old data used to be read back as well, so the long pauses returned as soon as you continued; it is now removed while loading, about two thirds of one set of late-game data. Ordinary saves were never affected. Checked: on device (automated test), going on from data left by an earlier version; how much is removed was measured at program level with four sets of data from actual play. ([Research](docs/checkpoints/2026-09-28/research/heap-leaks/README.md))
+- **2026-12-26**  The extra menu on the title screen after clearing the game: it used to have no buttons at all, so no episode could be chosen; all four buttons are now there, and all four episodes play to the end and return to the menu. Checked: on device (automated test), with a copy of a save folder changed to count as cleared; the game was not played from start to finish for this. ([Research](docs/checkpoints/2026-09-28/research/parts-copy/README.md))
+- **2026-12-15**  Message backlog: it used to be empty after loading a save, and after a retry or replay it kept what was there before loading and one error was logged; it is now saved and loaded together with saves and retry data. Saves made by earlier versions do not contain it, so it cannot be restored for them. Checked: on device (automated test), the backlog has its text after loading a save; getting it back after a retry: program-level tests only. ([STATUS](docs/checkpoints/2026-09-28/STATUS.md))
+- **2026-12-15**  When the game scripts report an error (for example when saving fails): it used to go to the log only, with nothing on screen; a message box with one button now appears, and the game goes on when you close it. The same error is shown once per run. Checked: on device (automated test), with the save folder made read-only, both in a window and in full screen. ([STATUS](docs/checkpoints/2026-09-28/STATUS.md))
+- **2026-12-15**  On every step on a dungeon map and at the start of a battle: the game used to wait until all of the retry data was written; late in the game, the log of one session has 32 pauses of over 0.2 s; the file is now written in the background and the picture does not wait for it. Checked: on device (log of a person playing): over about 42 minutes each pause was 6.5 to 39.5 ms, growing as play went on (the growth is what the 2026-12-26 item fixes). ([STATUS](docs/checkpoints/2026-09-28/STATUS.md))
+- **2026-12-15**  The confirm button on the dispatch screen: its text used to stay white under the cursor and was hard to read on the bright background; it now turns black under the cursor and back when the cursor leaves. Checked: on device (automated test); the color while pressed: program-level tests only. ([STATUS](docs/checkpoints/2026-09-28/STATUS.md))
+- **2026-12-15**  Background music on dungeon maps: for 19 of the 22 dungeons the game data names a track other than the default (some dungeons share one), but the default used to play instead; the named tracks are now used. Checked: program-level tests; in addition, on device (automated test), five of the dungeons ask for the track the game data names; the others have not been checked one by one yet. ([STATUS](docs/checkpoints/2026-09-28/STATUS.md))
 - **2026-12-14**  With the fullscreen aspect ratio set to "standard": full screen used to switch the screen resolution to 1280x720, and then other apps could not be switched to, the game was minimized to the Dock when it was not in front, after Cmd-Q and "No" the settings screen no longer matched the actual state, and the cursor jumped; it now does not switch the resolution and goes full screen at the existing resolution, like "fixed" (unlike the Windows original, which switches the resolution). Checked: on device (automated test); only one 1920x1080 display was tried, Cmd-Tab was not actually pressed on the keyboard, two of the points are inferred, and the version before the fix was not run through the same steps. ([Research](docs/checkpoints/2026-09-28/research/window-settings-2/README.md))
 - **2026-12-14**  When the parts section of the data used for retries or replays (the engine image) is damaged: the game used to be able to crash, or stop updating the screen after loading; the load is now refused or fails by rule, the reason is written to the log, and the game does not crash (when it fails halfway, the screen went black in the case tried). When the save folder itself is read-only (the files in it can be written), this data used to fail to save; it is now written over the existing file. Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/parts-load-failure/README.md))
-- **2026-12-07**  While the Window page of the settings screen is open: the frame rate used to drop to about 46 frames per second (usually about 59); it is now about 58.8, like the other pages, and screenshots of the settings screen match those taken with the fix switched off (apart from moving parts). Checked: on device (automated test); not checked while choices appear in the game. ([Research](docs/checkpoints/2026-09-28/research/text-reuse/README.md))
-- **2026-12-06**  After entering full screen with the green button at the top left of the window (or a gesture), switching full screen on the settings screen with the fullscreen aspect ratio set to "standard" used to quit the game (a problem brought in by the 2026-11-30 version); the game now follows the system's full screen and no longer quits. Leaving a full screen the game entered itself with the green button used to be able to freeze the game for more than ten seconds; it no longer does. Holding F11 down toggles only once. Checked: on device (automated test); holding F11: program-level tests only. ([Research](docs/checkpoints/2026-09-28/research/system-fullscreen/README.md))
-- **2026-11-30**  The fullscreen aspect ratio, the scaling filter and resetting the window to its initial position and size, on the Window page of the settings screen: they used to be remembered without any effect; they now take effect (mostly the way the original does it; known differences are on the research page; a window of the default size looks the same as before). In this version, after entering full screen with the green button, switching full screen on the settings screen with the aspect ratio set to "standard" quit the game; fixed on 2026-12-06. Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/window-settings/README.md))
-- **2026-11-29**  Using a recovery item (HP, MP or VP) on an ally in battle: it used to use up the item without restoring anything; it now restores the value. Checked: on device (automated playthrough); revival items: program-level tests only. ([Research](docs/checkpoints/2026-09-28/research/struct-assign-share/README.md))
-- **2026-11-29**  Entering a certain story dungeon on in-game day 73: the background music used to be silent and saving failed from then on; the game now requests the right track, and saving works after clearing that dungeon. Checked: on device (automated playthrough); speaker output not heard. ([Research](docs/checkpoints/2026-09-28/research/struct-assign-string/README.md))
-- **2026-11-22**  When the data used for retries or replays cannot be read back: the game used to hang on a black screen or quit silently; in most cases it now shows a message box and then exits (a few more badly damaged files can still make it quit directly). Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/resume-unreadable/README.md))
-- **2026-11-22**  When a music or sound-effect fade-out is interrupted before it finishes: it used to be handled differently from the original; it is now handled the way the original does. Checked: on device (automated test); speaker output not heard. ([Research](docs/checkpoints/2026-09-28/research/sound-fade-interrupt/README.md))
-- **2026-11-22**  Both retry options after a party wipe, and gallery replays: after loading, the screen and the story used to fall out of step so you could not keep playing; they now let you keep playing after loading. Checked: on device (automated test). ([Research](docs/checkpoints/2026-09-28/research/resume-scene-state/README.md))
 
 Older fixes are listed in [STATUS](docs/checkpoints/2026-09-28/STATUS.md) and [HANDOFF](docs/checkpoints/2026-09-28/HANDOFF.md).
 
@@ -46,21 +49,21 @@ Older fixes are listed in [STATUS](docs/checkpoints/2026-09-28/STATUS.md) and [H
 
 The main ones (see HANDOFF for the full list):
 
+- **The game has not been played from start to finish**: a person has played up to day 107. The extra menu after clearing the game was checked with a modified copy of a save folder; what lies between day 107 and the ending has not been checked.
+- Long sessions: whether pauses grow over hours of play has only been measured with repeated sorties, battles and day changes; the shop, business, staff management and story scenes were measured by repeating them, not over such a long session. A few sources of unused data remain, each leaving only a little at a time. ([Research](docs/checkpoints/2026-09-28/research/heap-leaks/README.md))
 - **Revival items in battle** have not been tried in actual play; they have only been checked in program-level tests, which confirm that a fallen ally comes back.
 - Items that were used up without effect in battle before the fix are not returned.
-- Errors reported by the game scripts (for example when saving fails) are not shown on screen yet. The original shows a dialog; this is on the to-do list.
-- After a retry or replay, the extra data for the message backlog is not read back (one error is logged). The effect on players has not been measured.
 - Unlike the Windows original (decided on purpose): the window setting "minimize on focus loss in full screen" on the settings screen has no effect on macOS. Full screen on macOS is a separate desktop space, and when you switch to another app the game stays in its own space; minimizing directly inside full screen did not minimize the window in one measurement on an earlier version, and doing it reliably would mean leaving full screen first and then minimizing, with two extra transition animations. With the fullscreen aspect ratio set to "standard", the screen resolution is not switched (the original switches it). Stretching the window in only one direction makes the picture blurry with the bicubic filter. ([Research](docs/checkpoints/2026-09-28/research/window-settings-2/README.md))
 - Switching full screen stalls the picture for one frame, about 0.56 to 0.65 s (when entering full screen with "Full screen" or going back with "Window" on the settings screen, or when leaving the system's full screen with the green button): this is the macOS full screen transition animation, and SDL, which the engine uses, waits for it to finish (this time only the two buttons on the settings screen were measured, with the "fixed" ratio; the cause for the green button is inferred from reading the code). It is not being changed; it is recorded as known behavior. ([Research](docs/checkpoints/2026-09-28/research/window-settings-2/README.md))
 - When a character's expression changes as the dialogue moves to the next line, one frame is sometimes a little slower (about 0.04 s): every new expression means decoding a full-size expression image, and the decoding is in the shared library; this has not been dealt with yet. A scene change also has one frame of about 0.1 s (the scene file is read synchronously). Neither affects play. ([Research](docs/checkpoints/2026-09-28/research/window-settings-2/README.md))
-- Once during a test play, a line of dialogue stopped halfway and nothing would advance it. It has not been reproduced; this version only adds diagnostic logging.
+- Once during a test play, a line of dialogue stopped halfway and nothing would advance it. It has not been reproduced; only diagnostic logging was added.
 - Lists cannot be scrolled by click-and-drag; use the mouse wheel or the scroll bar.
-- Sound: for the recent fix to "no background music after entering a certain dungeon", the program measured that the right track was requested, but nobody has yet listened to whether the speakers actually played it. For earlier sound fixes, the maintainer played for about an hour and forty minutes on 2026-11-23 and reported nothing that sounded off, but did not listen for each fix one by one.
+- Sound: for the background music on dungeon maps (2026-12-15), only five dungeons have been checked in the game for the track they ask for; the others have not been checked one by one. For the 2026-11-29 fix to "no background music after entering a certain dungeon", the program measured that the right track was requested, but nobody has yet listened to whether the speakers actually played it. For earlier sound fixes, the maintainer played for about an hour and forty minutes on 2026-11-23 and reported nothing that sounded off, but did not listen for each fix one by one.
 - Only Apple Silicon macOS has been verified. Most changes in this fork only take effect for the newer engine format (AIN v14); other games and platforms have not been verified.
 
 ## How we work
 
-Recent fixes in this fork follow the same steps (all ten under "Recent fixes" above went through them, except that the 2026-12-14 fix for "standard" ratio full screen skipped step 4 and did not rerun the automated play routes or the opening audio/video measurement; how step 1 looked into the original differs somewhat from fix to fix, see each research page):
+Fixes in this fork follow the steps below. Starting with the 2026-12-14 fix for "standard" ratio full screen, the process was shortened: step 4 was skipped and the automated play routes and the opening audio/video measurement were not rerun; instead the full automated test suite was run, plus a small number of checks in the game. The commit messages of some of these fixes do not give test results from before the change (step 2), and the five fixes of 2026-12-15 were not checked once more by someone else after the commit (the end of step 5); before the push, only a script compared what had been committed. How step 1 looked into the original differs somewhat from fix to fix, and some fixes are the port's own way of doing things; see the research pages and commit messages.
 
 1. **Check what the original does first**: mainly by reading the original executable through static analysis (disassembly). Where the original's rule can be found, follow it; where it cannot, say plainly that the port is doing its own thing, rather than guessing.
 2. **Write a failing test first**: show that the problem really exists in the code before the change.
@@ -75,12 +78,12 @@ Public documents describe only behavior rules, function names and the addresses 
 
 - **You need your own legitimate copy of the game** (Traditional Chinese edition). This repository neither contains nor provides any game data.
 - So far only **Apple Silicon macOS** has been verified.
-- You need to build from source yourself (see "Building" below), then pass the path of the game folder to the program:
+- You need to build from source yourself (see "Building" below). Then, in Terminal and in this project's folder, type the line below with the path of your game folder; if the path contains spaces, put quotation marks around it:
 
       build/src/xsystem4 /path/to/game_directory
 
-- The string encoding is detected automatically; if needed you can force it with `--encoding gbk` or `--encoding sjis`.
-- Keep important progress in more than one save slot.
+- The encoding of the game's text is detected automatically; if text appears garbled, add `--encoding gbk` (Traditional Chinese edition) or `--encoding sjis` (Japanese edition).
+- Keep important progress in more than one save slot. Saves go under `~/.xsystem4/` in your home folder, not into the game folder; if they seem to be missing after you change `--encoding`, change it back.
 - There is no public channel for reporting problems at the moment (Issues are not enabled on this repository). Wherever you discuss the game, please do not post game screenshots, dialogue or save files.
 
 ## For developers
@@ -99,7 +102,9 @@ Rerunning the automated tests (you need a **working copy** of a legitimately obt
     export XS4_GAME=/path/to/game-workcopy XS4_MASTER_GAME=/path/to/original
     H=docs/checkpoints/2026-09-28/harness
     bash $H/setup.sh               # first time only: sets up two build trees
-    bash $H/verify-step.sh <tag>   # rebuilds and runs all 167 modes; last line is VERDICT PASS/FAIL
+    bash $H/verify-step.sh <tag>   # rebuilds and runs all 181 modes; last line is VERDICT PASS/FAIL
+
+At the moment the last line is `VERDICT FAIL`, only because of one known item, `resume-unreadable`; the harness notes below have the details.
 
 Before the first run on a new machine, read the caveats in the [harness notes](docs/checkpoints/2026-09-28/harness/README.md) (for example, the first run on a new machine can report an environment failure because there is no shader cache yet). A few test cases need an engine snapshot that cannot be published, so they are not run this way; see the same notes.
 
@@ -111,7 +116,18 @@ This fork is verified on Apple Silicon macOS with the Command Line Tools clang. 
 
     brew install meson ninja pkg-config libffi sdl2 freetype libpng jpeg-turbo webp cglm libsndfile ffmpeg glew bison flex
 
-The build configuration we actually use is in [harness/setup.sh](docs/checkpoints/2026-09-28/harness/setup.sh) (Homebrew paths and so on). Neither the macOS steps nor the generic upstream steps below have been verified from scratch on a clean Mac.
+Then run these in the folder of this project, in this order (on macOS use this set, not the generic upstream steps below):
+
+    export PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/flex/bin:$PATH"
+    export PKG_CONFIG_PATH="/opt/homebrew/opt/libffi/lib/pkgconfig"
+    git submodule update --init
+    meson setup build -Ddebugger=disabled -Dopengles=disabled --buildtype debugoptimized
+    ninja -C build
+
+- Do not leave out the first line: the bison that comes with macOS is too old for libsys4's grammar files, and the build stops there.
+- Keep `-Ddebugger=disabled` as well: without it, an error in the game stops it and waits for input in the terminal, which looks like a freeze.
+
+The build configuration of the automated tests is in [harness/setup.sh](docs/checkpoints/2026-09-28/harness/setup.sh). The steps above were gone through once on 2026-12-26 with a fresh copy of the source, on the maintainer's Mac, where the packages had long been installed; they have not been verified from scratch on a clean Mac, and neither have the generic upstream steps below.
 
 ### Upstream build instructions
 

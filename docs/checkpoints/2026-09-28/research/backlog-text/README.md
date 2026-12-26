@@ -84,5 +84,6 @@ NEXT 圖示：`SetKeyWaitCGName` 等九個函式是空殼，`SetKeyWaitShow` 只
 - **構築文字**：負筆位的裁法與原版不同（原版留字格的左上、這裡留右下；遊戲沒有負筆位的文字命令）；字格比原版高 e 列；SJIS 破折號的連線沒有做；只有 v14 而且用 GBK 字格時走新的迴圈。pactex 裡用命令 24 的四個畫面與右鍵選單沒有實機驗證。
 - **`Array.EmplaceBack`**：先建構再加長（原版相反，建構子看得到已加長的陣列）；建構子若改動同一個陣列並不安全（遊戲的 19 處不會）；泛型陣列頁上元素的 struct 編號無法與格數區分，維持原樣。`Array.Alloc`／`Realloc` 還不建構。
 - 回顧的語音名稱不存檔；v14 的 `AnteaterADVLogList` 在這裡本來就不存讀任何東西，原版存什麼沒有讀。原版的 `Clear` 會重新啟用紀錄、`AddText` 在視窗名稱不同時先翻頁，沒有照做（腳本沒有會顯出差別的用法）。
+  > 2026-12-26 更新：v14 的 `Save`、`Load` 已由 `ad7e597`（2026-12-15）實作，回顧的文字與語音會跟著存檔與快照存讀；格式是移植版自己的。見 [STATUS](../../STATUS.md)。
 - 訊息視窗函式庫其餘的空殼（`GetMessageWindowTextFont`、`FixMessageWindowText` 等）沒有做。
   > 2026-10-11 更新：`FixMessageWindowText`、`IsFixedMessageWindowText` 與字速度的讀寫已做（`58eda8d`）。見 [dialogue-fade](../dialogue-fade/README.md)。
